@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=mokuro manager
+Comment=Import manga, generate OCR with mokuro and read it
+Exec=mokuromanager
+Icon=mokuromanager
+Categories=Graphics;
+Terminal=false

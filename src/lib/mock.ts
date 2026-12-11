@@ -1,0 +1,99 @@
+// Browser-only stand-in for the Python backend, used by `npm run dev` for UI work.
+import type { Transport } from "./backend";
+
+const cover = (hue: number, label: string) =>
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 340"><rect width="240" height="340" fill="hsl(${hue} 42% 62%)"/><circle cx="170" cy="96" r="58" fill="hsl(${hue} 50% 82%)"/><path d="M0 250 Q80 170 240 230 V340 H0Z" fill="hsl(${hue} 40% 34%)"/><text x="24" y="60" font-size="30" font-weight="700" writing-mode="vertical-rl" fill="#fff">${label}</text></svg>`,
+  );
+
+const titles: [string | null, string, number, boolean][] = [
+  ["よつばと!", "第12巻", 214, true],
+  ["よつばと!", "第13巻", 206, true],
+  ["よつばと!", "第14巻", 198, false],
+  ["Spring Harbor", "Volume 1", 182, true],
+  ["Spring Harbor", "Volume 2", 190, false],
+  ["Spring Harbor", "Volume 3", 176, false],
+  [null, "sample_manga_1", 6, false],
+  [null, "unnamed_volume_2991b3d6", 12, true],
+  [null, "ある長いタイトルの単行本 特別編集版 上巻", 240, false],
+];
+
+const volumes = titles.map(([title, name, pages, done], i) => ({
+  path: `/manga/${title ?? ""}/${name}`,
+  name,
+  title,
+  cover: `/cover/${i}`,
+  pages,
+  hasMokuro: done,
+  hasHtml: done,
+}));
+
+export function mockTransport(): Transport {
+  let emit: (line: string) => void = () => {};
+  const event = (name: string, data: object) => emit(JSON.stringify({ event: name, data }));
+  const job = (i: number, state: string, done: number, total: number, error: string | null = null, target = "local") => ({
+    path: volumes[i].path, name: volumes[i].name, state, done, total, error, target, uploaded: 0, toUpload: 0, openColab: false,
+  });
+  const calls: string[] = [];
+  let signedIn = false;
+  const parts = new Set<string>();
+  (window as any).__mockCalls = calls;
+  const scenario = new URLSearchParams(location.search).get("scenario");
+  const methods: Record<string, (p: any) => unknown> = {
+    "system.info": () => ({ managed: scenario === "install", library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
+    "library.list": () => (scenario === "empty" ? [] : volumes),
+    "library.thumbs": ({ covers }) => {
+      covers.forEach((c: string) => {
+        const i = Number(c.split("/").pop());
+        event("thumb.ready", { cover: c, url: cover(i * 37 + 10, (volumes[i].title ?? volumes[i].name).slice(0, 6)) });
+      });
+    },
+    "ocr.jobs": () => (scenario === "colab" ? [
+      { ...job(2, "uploading", 0, 198, null, "colab"), uploaded: 64, toUpload: 198 }, job(4, "queued", 0, 0, null, "colab"),
+      { ...job(5, "failed", 40, 176, "Colab couldn't start a GPU machine. Either this account hasn't accepted Colab's terms yet, or no machine is free. Google doesn't say which. If you've never used Colab, open it and accept the terms", "colab"), openColab: true },
+    ] : scenario === "busy" ? [job(2, "running", 73, 198), job(4, "queued", 0, 0), job(0, "done", 214, 214), job(5, "failed", 40, 176, "InvalidImage: 041.webp: Animation file, Corrupted file or Unsupported type")] : []),
+    "setup.status": () => ({
+      managed: true, working: null,
+      parts: {
+        local: { installed: parts.has("local") || parts.has("nvidia"), outdated: false },
+        nvidia: { installed: parts.has("nvidia"), outdated: false, gpu: null, problem: "No NVIDIA driver found" },
+        colab: { installed: parts.has("colab"), outdated: false },
+      },
+    }),
+    "setup.install": ({ part }) => {
+      event("setup.progress", { part, text: "Downloading torch (181.0MiB)", done: 0, total: 0 });
+      return new Promise((resolve) => setTimeout(() => { parts.add(part); resolve({ cancelled: false }); }, 1500));
+    },
+    "setup.remove": ({ part }) => { parts.delete(part); },
+    "colab.status": () => ({ installed: true, email: signedIn ? "you@example.com" : null }),
+    "colab.logs": () => (scenario === "colab" ? ["14:02:10  Asking Google for a free T4 machine", "14:02:31  Machine started. Installing mokuro", "14:02:40  Downloading torch (858.1MiB)", "14:04:02  Installation finished", "14:04:03  Uploading part 2 of 6 (32 pages, 15.8 MB)"] : []),
+    "colab.connect": () => ({ needsCode: true, email: null }),
+    "colab.submitCode": () => { signedIn = true; return { email: "you@example.com" }; },
+    "colab.disconnect": () => { signedIn = false; },
+    "import.prepare": () => ({ importId: "x", errors: [], conflicts: scenario === "conflict" ? [{ path: "/m", name: "よつばと!", files: 412, ocrFiles: 4 }] : [] }),
+    "import.apply": () => ({ errors: [] }),
+    "import.discard": () => null,
+    "ocr.enqueue": ({ path, target }) => {
+      calls.push(`enqueue ${path}`);
+      const v = volumes.find((v) => v.path === path)!;
+      event("job.updated", { path, name: v.name, target, state: "queued", done: 0, total: 0, uploaded: 0, toUpload: 0, error: null });
+    },
+    "volume.read": ({ path }) => { calls.push(`read ${path}`); },
+    "volume.export": ({ path, savePath }) => { calls.push(`export ${path} -> ${savePath}`); },
+    "volume.exclude": ({ path }) => {
+      const index = volumes.findIndex((v) => v.path === path);
+      if (index >= 0) volumes.splice(index, 1);
+    },
+  };
+  return {
+    async send(line) {
+      const { id, method, params } = JSON.parse(line);
+      const handler = methods[method];
+      setTimeout(async () => emit(JSON.stringify({ id, result: handler ? await handler(params) : null })), 30);
+    },
+    onLine(handler) { emit = handler; },
+    onExit() {},
+    async startupError() { return null; },
+  };
+}

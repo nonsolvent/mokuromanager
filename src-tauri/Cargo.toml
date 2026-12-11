@@ -1,0 +1,19 @@
+[package]
+name = "mokuromanager"
+version = "2.0.0"
+description = "Desktop front end for mokuro"
+edition = "2021"
+rust-version = "1.85"
+resolver = "3"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+strip = true
+lto = "thin"

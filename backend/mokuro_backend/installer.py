@@ -1,0 +1,279 @@
+"""Installs and removes the optional parts of the installed app with uv.
+
+Each part is a separate environment in <data>/envs. It is built in a staging
+folder, checked, and only then moved into place, so a half-finished install never
+counts. uv's download cache is kept until an install succeeds, so a retry resumes.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Callable
+
+from . import models
+from .colab import Colab
+from .layout import REQUIREMENTS, Layout
+from .ocr_service import OcrService
+
+PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
+MIN_NVIDIA_DRIVER = 525  # the oldest that runs CUDA 12
+
+# Per variant: environment folder, Python, [(requirements, extra uv arguments)], check, GB free needed.
+VARIANTS = {
+    "cpu": (
+        "local", "3.11",
+        [("cpu-torch", ["--index-url", PYTORCH_CPU]), ("cpu", [])],
+        "import torch, torchvision, cv2, mokuro", 5,
+    ),
+    "cuda": (
+        "local", "3.11", [("cuda", [])],
+        "import torch, torchvision, cv2, mokuro; torch.zeros(1).cuda()", 18,
+    ),
+    "colab": ("colab", "3.12", [("colab-cli", [])], "import colab_cli.cli", 1),
+}
+VARIANT_FOR = {"local": "cpu", "nvidia": "cuda", "colab": "colab"}
+
+
+class Cancelled(Exception):
+    pass
+
+
+def fingerprint(variant: str) -> str:
+    """Changes when a new app version needs other packages."""
+    digest = hashlib.sha256()
+    for name, _ in VARIANTS[variant][2]:
+        digest.update((REQUIREMENTS / f"{name}.txt").read_bytes())
+    return f"{variant} {digest.hexdigest()}"
+
+
+def folder_megabytes(folder: Path) -> int:
+    total = 0
+    for parent, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(parent, name)).st_size
+            except FileNotFoundError:
+                pass  # uv moves files around while it works
+    return total // 1_000_000
+
+
+def nvidia_gpu() -> tuple[str | None, str | None]:
+    """(GPU name, why it can't be used)."""
+    tool = shutil.which("nvidia-smi")
+    if not tool:
+        return None, "No NVIDIA driver found"
+    try:
+        result = subprocess.run(
+            [tool, "--query-gpu=name,driver_version", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=15,
+        )
+        name, version = result.stdout.splitlines()[0].rsplit(",", 1)
+        major = int(version.strip().split(".")[0])
+    except (subprocess.TimeoutExpired, OSError, IndexError, ValueError):
+        return None, "The NVIDIA driver isn't working"
+    if major < MIN_NVIDIA_DRIVER:
+        return name, f"The NVIDIA driver is too old ({version.strip()}). Version {MIN_NVIDIA_DRIVER} or newer is needed"
+    return name, None
+
+
+class Installer:
+    def __init__(self, layout: Layout, emit: Callable[..., None], ocr: OcrService, colab: Colab):
+        self.layout = layout
+        self.emit = emit
+        self.ocr = ocr
+        self.colab = colab
+        self.envs = layout.data / "envs"
+        self.log_path = layout.data / "setup.log"
+        self.lock = threading.Lock()
+        self.working: str | None = None
+        self.process: subprocess.Popen | None = None
+        self.cancelled = False
+
+    # State
+
+    def _installed_as(self, env: str) -> str:
+        try:
+            return (self.envs / env / ".installed").read_text()
+        except FileNotFoundError:
+            return ""
+
+    def status(self) -> dict:
+        if not self.layout.managed:
+            return {"managed": False, "working": None, "parts": {}}
+        gpu, problem = nvidia_gpu()
+        local, colab = self._installed_as("local"), self._installed_as("colab")
+        is_cuda = local.startswith("cuda ")
+        variant = "cuda" if is_cuda else "cpu"
+        current = local == fingerprint(variant)
+        ready = bool(local) and models.models_ready()
+        return {
+            "managed": True,
+            "working": self.working,
+            "parts": {
+                "local": {"installed": ready, "outdated": ready and not is_cuda and not current},
+                "nvidia": {
+                    "installed": ready and is_cuda, "outdated": ready and is_cuda and not current,
+                    "gpu": gpu, "problem": problem,
+                },
+                "colab": {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")},
+            },
+        }
+
+    def check_ready(self, target: str) -> None:
+        if not self.layout.managed:
+            return
+        if self.working and (self.working == "colab") == (target == "colab"):
+            raise ValueError("Wait for the setup to finish first.")
+        if not self._installed_as("colab" if target == "colab" else "local"):
+            raise ValueError(f"{'Colab' if target == 'colab' else 'Local processing'} isn't set up yet.")
+
+    # Changes
+
+    def _begin(self, part: str) -> None:
+        if not self.layout.managed:
+            raise ValueError("This copy runs from its project folder and manages its packages there.")
+        if part not in VARIANT_FOR:
+            raise ValueError(f"Unknown part: {part}")
+        with self.lock:
+            if self.working:
+                raise ValueError("Another setup step is still running.")
+            self.working = part
+            self.cancelled = False
+        in_use = self.ocr.colab_in_use() if part == "colab" else self.ocr.local_in_use()
+        if in_use:
+            self.working = None
+            raise ValueError("Wait for the running jobs to finish first.")
+
+    def install(self, part: str) -> dict:
+        self._begin(part)
+        try:
+            self._build(VARIANT_FOR[part])
+            if part != "colab" and not models.models_ready():
+                self._say(part, "Downloading the OCR models")
+                self._run([sys.executable, "-m", "mokuro_backend.models"], "Could not download the OCR models")
+        except Cancelled:
+            return {"cancelled": True}
+        finally:
+            self.working = None
+        return {"cancelled": False}
+
+    def remove(self, part: str) -> None:
+        """Removing NVIDIA support goes back to the CPU version."""
+        if part == "nvidia":
+            self.install("local")
+            return
+        self._begin(part)
+        try:
+            if part == "colab":
+                self.ocr.release_colab()
+                if self.colab.email:
+                    self.colab.disconnect()
+            else:
+                self.ocr.stop_idle_worker()
+                shutil.rmtree(self.layout.data / "models", ignore_errors=True)
+            self._discard(self.envs / VARIANTS[VARIANT_FOR[part]][0])
+        finally:
+            self.working = None
+
+    def cancel(self) -> None:
+        with self.lock:
+            self.cancelled = True
+            if self.process:
+                self.process.kill()
+
+    # Internals
+
+    def _say(self, part: str | None, text: str) -> None:
+        self.emit("setup.progress", part=part, text=text, done=0, total=0)
+
+    def _run(self, command: list, failure: str) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "PIP_")) and k != "VIRTUAL_ENV"}
+        env.update(
+            UV_CACHE_DIR=str(self.layout.data / "uv-cache"),
+            UV_PYTHON_INSTALL_DIR=str(self.layout.data / "python"),
+            UV_NO_CONFIG="1",
+            UV_HTTP_TIMEOUT="120",
+            HF_HUB_DISABLE_PROGRESS_BARS="1",  # models.py reports its own progress
+        )
+        with self.lock:
+            if self.cancelled:
+                raise Cancelled
+            process = self.process = subprocess.Popen(
+                [str(c) for c in command], env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+            )
+        last = ""
+        finished = threading.Event()
+
+        def report_size() -> None:
+            # uv prints nothing during one long download, which would look stuck.
+            while not finished.wait(2):
+                size = folder_megabytes(self.layout.data / "uv-cache")
+                if last and not finished.is_set():
+                    self._say(self.working, f"{last} ({size} MB so far)")
+
+        if command[0] == self.layout.uv:
+            threading.Thread(target=report_size, daemon=True).start()
+        with self.log_path.open("a", encoding="utf-8") as log:
+            for line in process.stdout:
+                if line.startswith("progress "):
+                    done, total = map(int, line.split()[1:])
+                    self.emit("setup.progress", part=self.working, text="Downloading the OCR models", done=done, total=total)
+                    continue
+                log.write(line)
+                if line.strip():
+                    last = line.strip()
+                    self._say(self.working, last)
+        process.wait()
+        finished.set()
+        with self.lock:
+            self.process = None
+        if self.cancelled:
+            raise Cancelled
+        if process.returncode != 0:
+            raise RuntimeError(f"{failure}: {last}. See {self.log_path}")
+
+    def _build(self, variant: str) -> None:
+        env, python, steps, check, gigabytes = VARIANTS[variant]
+        if self._installed_as(env) == fingerprint(variant):
+            return
+        self.envs.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.envs).free / 1e9
+        if free < gigabytes:
+            raise RuntimeError(f"This needs about {gigabytes} GB of free space while installing, and {free:.1f} GB is left")
+
+        staging = self.envs / f".new-{env}"
+        shutil.rmtree(staging, ignore_errors=True)
+        uv = self.layout.uv
+        try:
+            self._say(self.working, f"Installing Python {python}")
+            self._run([uv, "venv", "--relocatable", "--managed-python", "--python", python, staging], "Could not install Python")
+            for name, extra in steps:
+                self._run(
+                    [uv, "pip", "install", "--python", staging / "bin/python", "--no-deps", *extra,
+                     "-r", REQUIREMENTS / f"{name}.txt"],
+                    "Could not install the packages",
+                )
+            self._say(self.working, "Checking that it works")
+            self._run([staging / "bin/python", "-c", check], "The installed packages don't work on this computer")
+            (staging / ".installed").write_text(fingerprint(variant))
+            if env == "local":
+                self.ocr.stop_idle_worker()
+            self._discard(self.envs / env)
+            staging.rename(self.envs / env)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(self.layout.data / "uv-cache", ignore_errors=True)
+
+    def _discard(self, folder: Path) -> None:
+        """Rename first, so an interrupted delete can't leave something that looks installed."""
+        trash = self.envs / f".old-{folder.name}"
+        shutil.rmtree(trash, ignore_errors=True)
+        if folder.exists():
+            folder.rename(trash)
+            shutil.rmtree(trash, ignore_errors=True)

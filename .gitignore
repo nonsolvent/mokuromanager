@@ -1,0 +1,78 @@
+# ---------------------------------------------------------------- Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+.eggs/
+*.egg-info/
+.installed.cfg
+pip-log.txt
+
+# test / lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+
+# --------------------------------------------------- Virtualenvs & runtimes
+# Generated locally; huge (mokurovenv is ~7 GB) and machine-specific.
+/mokurovenv/
+/create/
+.venv/
+venv/
+env/
+*.venv
+pyvenv.cfg
+
+# --------------------------------------------------- Node / frontend build
+/node_modules/
+/dist/
+.vite/
+.svelte-kit/
+*.tsbuildinfo
+
+# ---------------------------------------------------------- Rust / Tauri
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# ------------------------------------------------- Build output / binaries
+/release/
+*.AppImage
+*.deb
+*.rpm
+*.snap
+*.dmg
+*.exe
+*.msi
+*.bin
+*.dll
+*.dylib
+*.whl
+
+# -------------------------------------------- Runtime data (created on run)
+/.mokuromanager/
+/temp/
+/packaging/.cache/
+*.log
+*.pid
+*.sock
+
+# ------------------------------------------------- Local config / secrets
+.env
+.env.*
+!.env.example
+
+# ------------------------------------------------------ Editor / OS junk
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

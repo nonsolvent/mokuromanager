@@ -1,0 +1,36 @@
+#!/bin/sh
+# Starts the app from the AppImage. WebKitGTK comes from the system, so check for it first.
+HERE=$(dirname "$(readlink -f "$0")")
+BIN="$HERE/usr/bin/mokuromanager"
+
+missing=$(ldd "$BIN" 2>&1 | grep 'not found')
+if [ -n "$missing" ]; then
+    [ -r /etc/os-release ] && . /etc/os-release
+    case " $ID $ID_LIKE " in
+        *" debian "*|*" ubuntu "*) fix="sudo apt install libwebkit2gtk-4.1-0" ;;
+        *" fedora "*|*" rhel "*) fix="sudo dnf install webkit2gtk4.1" ;;
+        *" arch "*) fix="sudo pacman -S webkit2gtk-4.1" ;;
+        *suse*) fix="sudo zypper install libwebkit2gtk-4_1-0" ;;
+        *) fix="" ;;
+    esac
+    case "$missing" in
+        *GLIBC*) text="This Linux version is too old for mokuro manager. It needs glibc 2.35 or newer (about 2022)." ;;
+        *) text="mokuro manager needs WebKitGTK 4.1, which isn't installed.
+
+${fix:+Run this in a terminal, then start the app again:
+
+$fix}"
+           [ -n "$fix" ] || text="${text}Install the WebKitGTK 4.1 package for your distribution, then start the app again." ;;
+    esac
+    printf '%s\n\nMissing:\n%s\n' "$text" "$missing" >&2
+    if command -v zenity >/dev/null; then zenity --error --no-markup --title="mokuro manager" --text="$text"
+    elif command -v kdialog >/dev/null; then kdialog --title "mokuro manager" --error "$text"
+    elif command -v xmessage >/dev/null; then xmessage -center "$text"
+    elif command -v notify-send >/dev/null; then notify-send "mokuro manager" "$text"
+    fi
+    exit 1
+fi
+
+export MOKUROMANAGER_LAUNCHER="$HERE/usr/share/mokuromanager/launch.sh"
+export MOKUROMANAGER_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/mokuromanager"
+exec "$BIN" "$@"

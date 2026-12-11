@@ -1,0 +1,239 @@
+"""Import logic ported from the original app.
+
+The layout rules are unchanged. A top-level folder or archive becomes
+manga/<name>, a nested folder becomes manga/<parent>/<name>, and loose files
+become manga/unnamed_volume_<id>.
+
+Differences from the original, all of them safety fixes:
+  * each import extracts into its own temp folder, deleted afterwards. A shared
+    temp/ made later imports delete earlier volumes.
+  * preparing and applying are separate, so overwrites can be confirmed first.
+  * a folder is never overwritten by itself (dropping a folder from manga/).
+  * errors are collected and shown rather than printed.
+"""
+from __future__ import annotations
+
+import shutil
+import uuid
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+IMPORTS_SUBDIR = "imports"
+
+
+def sort_file_type(list_of_files, dir_list=None, rar_list=None, zip_list=None, single_volume_dir_list=None, depth=0):
+    if dir_list is None:
+        dir_list = []
+    if rar_list is None:
+        rar_list = []
+    if zip_list is None:
+        zip_list = []
+    if single_volume_dir_list is None:
+        single_volume_dir_list = []
+
+    for file in list_of_files:
+        if file.is_dir():
+            if depth == 0:
+                single_volume_dir_list.append(file)
+            else:
+                dir_list.append(file)
+            sort_file_type(list(file.iterdir()), dir_list, rar_list, zip_list, single_volume_dir_list, depth + 1)
+        elif file.suffix.lower() == ".rar":
+            rar_list.append(file)
+        elif file.suffix.lower() == ".zip":
+            zip_list.append(file)
+
+    return dir_list, rar_list, zip_list, single_volume_dir_list
+
+
+def extract_zip(zip_list, temp_dir, errors):
+    for file in zip_list:
+        extract_path = temp_dir / file.stem
+        try:
+            with zipfile.ZipFile(file, "r") as zip_ref:
+                extract_path.mkdir(exist_ok=True)
+                zip_ref.extractall(extract_path)
+        except Exception as e:
+            errors.append(f"Could not extract {file.name}: {e}")
+
+
+def extract_rar(rar_list, temp_dir, errors):
+    if not rar_list:
+        return
+    import rarfile
+
+    for file in rar_list:
+        extract_path = temp_dir / file.stem
+        try:
+            with rarfile.RarFile(file, "r") as rar_ref:
+                extract_path.mkdir(exist_ok=True)
+                rar_ref.extractall(extract_path)
+        except rarfile.RarCannotExec:
+            errors.append(f"Could not extract {file.name}: RAR files need unrar, unar or 7zip installed on this computer")
+        except Exception as e:
+            errors.append(f"Could not extract {file.name}: {e}")
+
+
+def group_noparent_files(filelist, manga_dir, errors):
+    filelist = [f for f in filelist if not (f.is_dir() or f.suffix.lower() in (".rar", ".zip"))]
+    if not filelist:
+        return None
+
+    dest_path = manga_dir / ("unnamed_volume_" + uuid.uuid4().hex[:8])
+    try:
+        dest_path.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        errors.append(f"Could not create {dest_path}: {e}")
+        return None
+
+    for file in filelist:
+        try:
+            shutil.copy2(file, dest_path / file.name)
+        except Exception as e:
+            errors.append(f"Could not copy {file.name}: {e}")
+    return dest_path
+
+
+def _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
+    return (
+        [(d, True, True) for d in single_volume_temp]
+        + [(d, False, True) for d in dir_list_temp]
+        + [(d, True, False) for d in single_volume]
+        + [(d, False, False) for d in dir_list]
+    )
+
+
+def destination(my_dir: Path, is_shallow: bool, manga_dir: Path) -> Path:
+    if is_shallow:
+        return manga_dir / my_dir.name
+    return manga_dir / my_dir.parent.name / my_dir.name
+
+
+def _would_destroy_source(source: Path, dest: Path) -> bool:
+    source, dest = source.resolve(), dest.resolve()
+    return source == dest or dest in source.parents
+
+
+def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors):
+    for my_dir, is_shallow, is_temp in _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
+        dest_path = destination(my_dir, is_shallow, manga_dir)
+
+        if not is_temp and _would_destroy_source(my_dir, dest_path):
+            errors.append(f"Skipped {my_dir}: it is already in the library")
+            continue
+
+        if dest_path.exists():
+            try:
+                shutil.rmtree(dest_path)
+            except Exception as e:
+                errors.append(f"Could not replace {dest_path}: {e}")
+                continue
+        try:
+            dest_path.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            errors.append(f"Could not create {dest_path}: {e}")
+            continue
+
+        for file in my_dir.iterdir():
+            if file.is_file():
+                try:
+                    if is_temp:
+                        shutil.move(file, dest_path / file.name)
+                    else:
+                        shutil.copy2(file, dest_path / file.name)
+                except Exception as e:
+                    errors.append(f"Could not add {file.name}: {e}")
+
+
+@dataclass
+class PreparedImport:
+    dropped: list[Path]
+    manga_dir: Path
+    temp_dir: Path
+    dir_list: list[Path]
+    single_volume: list[Path]
+    dir_list_temp: list[Path]
+    single_volume_temp: list[Path]
+    errors: list[str] = field(default_factory=list)
+
+    def conflicts(self) -> list[dict]:
+        """Existing library folders this import would replace, with what they hold."""
+        found: dict[Path, dict] = {}
+        dirs = _all_dirs(self.dir_list, self.dir_list_temp, self.single_volume, self.single_volume_temp)
+        for my_dir, is_shallow, is_temp in dirs:
+            dest = destination(my_dir, is_shallow, self.manga_dir)
+            if dest in found or not dest.is_dir():
+                continue
+            if not is_temp and _would_destroy_source(my_dir, dest):
+                continue
+            files = [p for p in dest.rglob("*") if p.is_file()]
+            if files:
+                found[dest] = {
+                    "path": str(dest),
+                    "name": str(dest.relative_to(self.manga_dir)),
+                    "files": len(files),
+                    "ocrFiles": sum(p.suffix.lower() in (".mokuro", ".html") for p in files),
+                }
+        return list(found.values())
+
+    def apply(self) -> list[str]:
+        try:
+            group_noparent_files(self.dropped, self.manga_dir, self.errors)
+            move_files(
+                self.dir_list,
+                self.dir_list_temp,
+                self.single_volume,
+                self.single_volume_temp,
+                self.manga_dir,
+                self.errors,
+            )
+        finally:
+            self.discard()
+        return self.errors
+
+    def discard(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+
+def imports_root(root: Path) -> Path:
+    return root / "temp" / IMPORTS_SUBDIR
+
+
+def clean_stale_imports(root: Path) -> None:
+    shutil.rmtree(imports_root(root), ignore_errors=True)
+
+
+def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None = None) -> PreparedImport:
+    manga_dir = manga_dir or root / "manga"
+    manga_dir.mkdir(exist_ok=True)
+    temp_dir = imports_root(root) / uuid.uuid4().hex
+    temp_dir.mkdir(parents=True)
+
+    errors: list[str] = []
+    existing = []
+    for path in dropped_files:
+        if path.exists():
+            existing.append(path)
+        else:
+            errors.append(f"Not found: {path}")
+
+    try:
+        dir_list, rar_list, zip_list, single_volume = sort_file_type(existing)
+        extract_rar(rar_list, temp_dir, errors)
+        extract_zip(zip_list, temp_dir, errors)
+        dir_list_temp, _, _, single_volume_temp = sort_file_type(list(temp_dir.iterdir()))
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+    return PreparedImport(
+        dropped=existing,
+        manga_dir=manga_dir,
+        temp_dir=temp_dir,
+        dir_list=dir_list,
+        single_volume=single_volume,
+        dir_list_temp=dir_list_temp,
+        single_volume_temp=single_volume_temp,
+        errors=errors,
+    )

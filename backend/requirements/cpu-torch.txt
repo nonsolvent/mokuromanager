@@ -1,0 +1,3 @@
+# Generated from mokurovenv. test_installer.py checks that they still match.
+torch==2.10.0+cpu
+torchvision==0.25.0+cpu

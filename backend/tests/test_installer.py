@@ -1,0 +1,166 @@
+"""The installed app's layout and setup, against a fake `uv`."""
+import json
+import subprocess
+import sys
+import threading
+import time
+from importlib.metadata import distributions
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from mokuro_backend import installer as installer_module
+from mokuro_backend import models
+from mokuro_backend.installer import Installer
+from mokuro_backend.layout import REQUIREMENTS, Layout
+
+BACKEND = Path(__file__).resolve().parents[1]
+FAKE_UV = """#!/bin/sh
+echo "$@" >> {root}/calls
+mode=$(cat {root}/mode 2>/dev/null)
+case "$1" in
+  venv) for d; do :; done; mkdir -p "$d/bin"; printf '#!/bin/sh\\n[ "$(cat {root}/mode)" != broken ]\\n' > "$d/bin/python"; chmod +x "$d/bin/python";;
+  pip) echo "Downloading torch (181MiB)"; [ "$mode" = slow ] && exec sleep 30; [ "$mode" != offline ];;
+esac
+"""
+
+
+def pins(name):
+    lines = (REQUIREMENTS / f"{name}.txt").read_text().splitlines()
+    return dict(line.split("==") for line in lines if not line.startswith("#"))
+
+
+def test_package_lists_match_the_development_environment():
+    here = {d.metadata["Name"].lower().replace("_", "-"): d.version for d in distributions()}
+    here["opencv-python-headless"] = here.pop("opencv-python")
+    cuda, cpu, torch = pins("cuda"), pins("cpu"), pins("cpu-torch")
+    assert cuda == {k: here[k] for k in cuda}
+    assert set(here) - set(cuda) == {"pip", "pytest", "pluggy", "iniconfig", "tkinterdnd2", "rarfile"}
+    assert cpu.items() <= cuda.items()
+    assert torch == {k: cuda[k] + "+cpu" for k in ("torch", "torchvision")}
+    gpu_only = set(cuda) - set(cpu) - set(torch)
+    assert all(n == "triton" or n.startswith(("nvidia-", "cuda-")) for n in gpu_only)
+    assert {k: v for k, v in pins("base").items() if k != "rarfile"}.items() <= cuda.items()
+
+
+def test_library_stays_put_when_the_appimage_moves(tmp_path):
+    config = tmp_path / "config/config.json"
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = Layout.installed(tmp_path / "data", config, tmp_path / "a/manga", Path("uv"))
+    assert first.library == tmp_path / "a/manga" and first.library_found()
+    moved = Layout.installed(tmp_path / "data", config, tmp_path / "b/manga", Path("uv"))
+    assert moved.library == tmp_path / "a/manga"
+    assert not (tmp_path / "b/manga").exists()
+    # A missing library (say, an unplugged drive) is reported, not recreated empty.
+    (tmp_path / "a/manga").rmdir()
+    assert not Layout.installed(tmp_path / "data", config, tmp_path / "b/manga", Path("uv")).library_found()
+    assert not (tmp_path / "a/manga").exists()
+
+
+def test_unusable_default_folder_asks_for_one(tmp_path):
+    layout = Layout.installed(tmp_path / "d", tmp_path / "c.json", tmp_path / "missing/manga", Path("uv"))
+    assert layout.library is None and not (tmp_path / "c.json").exists()
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    uv = tmp_path / "uv"
+    uv.write_text(FAKE_UV.format(root=tmp_path))
+    uv.chmod(0o755)
+    (tmp_path / "mode").write_text("")
+    layout = Layout.installed(tmp_path / "data", tmp_path / "c.json", tmp_path / "manga", uv)
+    layout.data.mkdir()
+    ocr = SimpleNamespace(local_in_use=lambda: False, colab_in_use=lambda: False, stop_idle_worker=lambda: None, release_colab=lambda: None)
+    monkeypatch.setattr(models, "models_ready", lambda: True)
+    monkeypatch.setattr(installer_module.shutil, "disk_usage", lambda p: SimpleNamespace(free=100e9))
+    result = Installer(layout, lambda event, /, **data: None, ocr, SimpleNamespace(email=None))
+    result.mode = (tmp_path / "mode").write_text
+    result.calls = lambda: (tmp_path / "calls").read_text()
+    return result
+
+
+def part(setup, name):
+    return setup.status()["parts"][name]["installed"]
+
+
+def test_local_then_nvidia_then_back(setup):
+    with pytest.raises(ValueError, match="isn't set up"):
+        setup.check_ready("local")
+    setup.install("local")
+    setup.check_ready("local")
+    assert part(setup, "local") and not part(setup, "nvidia")
+    assert "whl/cpu" in setup.calls()
+    setup.install("nvidia")
+    assert part(setup, "local") and part(setup, "nvidia")
+    setup.remove("nvidia")
+    assert part(setup, "local") and not part(setup, "nvidia")
+    setup.remove("local")
+    assert not part(setup, "local")
+    assert not list(setup.envs.iterdir())
+
+
+@pytest.mark.parametrize("mode,message", [("offline", "Could not install the packages"), ("broken", "don't work")])
+def test_a_failed_change_keeps_what_worked(setup, mode, message):
+    setup.install("local")
+    setup.mode(mode)
+    with pytest.raises(RuntimeError, match=message):
+        setup.install("nvidia")
+    assert part(setup, "local") and not part(setup, "nvidia")
+    assert setup.status()["working"] is None
+
+
+def test_cancel(setup):
+    setup.mode("slow")
+    results = []
+    thread = threading.Thread(target=lambda: results.append(setup.install("colab")))
+    thread.start()
+    while not (setup.process and "pip" in setup.calls()):
+        time.sleep(0.02)
+    with pytest.raises(ValueError, match="still running"):
+        setup.install("local")
+    setup.cancel()
+    thread.join(10)
+    assert results == [{"cancelled": True}]
+    assert not part(setup, "colab")
+
+
+def test_new_package_list_is_offered_as_an_update(setup):
+    setup.install("colab")
+    assert not setup.status()["parts"]["colab"]["outdated"]
+    (setup.envs / "colab/.installed").write_text("colab older")
+    assert setup.status()["parts"]["colab"]["outdated"]
+
+
+def test_files_written_without_torch_match_mokuros(tmp_path):
+    from PIL import Image
+
+    page = {
+        "version": "0.2.2", "img_width": 60, "img_height": 80,
+        "blocks": [{"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [[[1.0, 2.0], [3.0, 2.0], [3.0, 9.0], [1.0, 9.0]]], "lines": ["漫画<&"]}],
+    }
+    outputs = []
+    original = (
+        "import sys; from pathlib import Path; from mokuro import MokuroGenerator;"
+        "from mokuro.volume import VolumeCollection; from mokuro.legacy.overlay_generator import generate_legacy_html;"
+        "c = VolumeCollection(); c.add_path_in(Path(sys.argv[1])); v = next(iter(c));"
+        "MokuroGenerator().process_volume(v); generate_legacy_html(v, as_one_file=True)"
+    )
+    blocked = (
+        "import runpy, sys; sys.modules['torch'] = None; sys.modules['transformers'] = None;"
+        "runpy.run_module('mokuro_backend.finish', run_name='__main__')"
+    )
+    for name, code in (("original", original), ("finish", blocked)):
+        volume = tmp_path / name / "S/巻 1"
+        (volume / "sub").mkdir(parents=True)
+        cache = volume.parent / "_ocr" / volume.name
+        (cache / "sub").mkdir(parents=True)
+        for image in ("1.png", "10.png", "2.png", "sub/1.png"):
+            Image.new("RGB", (60, 80)).save(volume / image)
+            (cache / image).with_suffix(".json").write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
+        subprocess.run([sys.executable, "-c", code, str(volume)], cwd=BACKEND, check=True, capture_output=True)
+        data = json.loads((volume.parent / "巻 1.mokuro").read_text())
+        assert data.pop("title_uuid") and data.pop("volume_uuid")
+        outputs.append((json.dumps(data), (volume.parent / "巻 1.html").read_bytes()))
+    assert outputs[0] == outputs[1]

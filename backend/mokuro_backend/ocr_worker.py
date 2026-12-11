@@ -1,0 +1,75 @@
+"""OCR worker process: loads torch and the models, then runs one volume at a time.
+
+Commands arrive as JSON lines on stdin and events leave on the protocol channel.
+Cancelling is done by killing this process. That is safe because finished pages
+are already saved in mokuro's _ocr cache, and a half-written page is simply redone.
+"""
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+import traceback
+from pathlib import Path
+
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+from .protocol import Channel
+
+
+def read_commands(commands: queue.Queue) -> None:
+    import json
+
+    for line in sys.stdin:
+        if line.strip():
+            commands.put(json.loads(line))
+    # The manager has gone away, even if it was killed. Don't outlive it.
+    os._exit(0)
+
+
+def main() -> None:
+    channel = Channel()
+    commands: queue.Queue = queue.Queue()
+    threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
+
+    import torch
+    from mokuro.cache import cache
+    from mokuro.legacy.overlay_generator import generate_legacy_html
+    from mokuro.volume import VolumeCollection
+
+    from .models import DETECTOR_DIR
+    from .ocr_engine import ProgressGenerator
+
+    cache.root = DETECTOR_DIR
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    channel.event("ready", device=device)
+
+    current: dict = {}
+    generator = ProgressGenerator(
+        on_status=lambda status: channel.event("status", path=current["path"], status=status),
+        on_page=lambda done, total: channel.event("page", path=current["path"], done=done, total=total),
+    )
+
+    while True:
+        command = commands.get()
+        path = command["path"]
+        current["path"] = path
+        try:
+            collection = VolumeCollection()
+            collection.add_path_in(Path(path))
+            for title in collection.titles.values():
+                title.set_uuid()
+            volume = next(iter(collection))
+            generator.process_volume(volume)
+            channel.event("status", path=path, status="rendering")
+            generate_legacy_html(volume, as_one_file=True)
+            channel.event("done", path=path)
+        except Exception as e:
+            traceback.print_exc()
+            channel.event("failed", path=path, error=f"{type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    main()

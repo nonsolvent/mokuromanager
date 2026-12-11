@@ -68,8 +68,12 @@ pyvenv.cfg
 .env.*
 !.env.example
 
-# ------------------------------------------------------ Editor / OS junk
+# --------------------------------------------------------- Agent tooling
+# Local instructions/config for AI agents; not part of the product.
+AGENTS.md
 .claude/
+
+# ------------------------------------------------------ Editor / OS junk
 .vscode/
 .idea/
 *.swp

@@ -2,8 +2,34 @@
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 
-
 Run from source, or run the AppImage on releases.
+
+![Empty library, ready to import](photos/photo1.png)
+
+## What it does
+
+Point it at raw manga and it turns each volume into a book you can read with selectable text.
+
+- **Import** — drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers and thumbnails, in the same layout mokuro expects.
+- **OCR** — generate OCR for one volume or queue several. Jobs can be cancelled and resumed, and finished volumes are marked ready to read.
+- **Read** — opens the generated HTML in your browser: the original pages with a selectable Japanese text layer.
+- **Manage** — export a volume as ZIP, inspect it, or remove it from the library.
+
+![A volume in the library and its actions](photos/photo2.png)
+
+## How it works
+
+The window is a thin Tauri/Svelte shell over a small Python backend. A manager process owns the library, imports, thumbnails, export and the job queue; a separate worker loads PyTorch and the OCR models only while a job runs, then exits after a few idle minutes. Browsing stays light, and OCR gets the memory it needs. mokuro itself is used unmodified.
+
+## Local or Google Colab
+
+OCR runs on your own CPU or NVIDIA GPU, offline after setup, or on a free Google Colab T4 when you don't have the hardware. Setup is also where you pick the library folder.
+
+![Setup: processing mode and library folder](photos/3.png)
+
+## Why use it
+
+mokuro is powerful but command-line only. This keeps the same output and adds a normal desktop workflow: drag and drop, a queue you can follow, and no Python or terminal setup — on your machine or on free Colab hardware.
 
 ## Requirements for the AppImage
 

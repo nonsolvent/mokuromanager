@@ -17,9 +17,6 @@ Point it at raw manga and it turns each volume into a book you can read with sel
 
 ![A volume in the library and its actions](photos/photo2.png)
 
-## How it works
-
-The window is a thin Tauri/Svelte shell over a small Python backend. A manager process owns the library, imports, thumbnails, export and the job queue; a separate worker loads PyTorch and the OCR models only while a job runs, then exits after a few idle minutes. Browsing stays light, and OCR gets the memory it needs. mokuro itself is used unmodified.
 
 ## Local or Google Colab
 

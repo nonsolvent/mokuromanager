@@ -41,7 +41,7 @@ pyvenv.cfg
 /src-tauri/target/
 /src-tauri/gen/schemas/
 
-# ------------------------------------------------- Build output / binaries
+# ------------------------------------------------- Build output
 /release/
 *.AppImage
 *.deb

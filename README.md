@@ -2,6 +2,9 @@
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 
+
+Run from source, or run the AppImage on releases.
+
 ## Requirements for the AppImage
 
 - 64-bit Intel/AMD PC, with a distro from about 2022 or newer (glibc 2.35+)

@@ -12,15 +12,17 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 from . import models
 from .colab import Colab
-from .layout import REQUIREMENTS, Layout
+from .layout import COLAB_SUPPORTED, REQUIREMENTS, WINDOWS, Layout, env_python
 from .ocr_service import OcrService
 
 PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
+PYTORCH_CUDA = "https://download.pytorch.org/whl/cu128"
 MIN_NVIDIA_DRIVER = 525  # the oldest that runs CUDA 12
 
 # Per variant: environment folder, Python, [(requirements, extra uv arguments)], check, GB free needed.
@@ -36,7 +38,16 @@ VARIANTS = {
     ),
     "colab": ("colab", "3.12", [("colab-cli", [])], "import colab_cli.cli", 1),
 }
-VARIANT_FOR = {"local": "cpu", "nvidia": "cuda", "colab": "colab"}
+if WINDOWS:
+    # PyPI's torch is CPU-only there. PyTorch's own CUDA build includes the NVIDIA libraries.
+    extras = [("cpu", []), ("windows", []), ("windows-runtime", [])]
+    VARIANTS["cpu"] = (*VARIANTS["cpu"][:2], [VARIANTS["cpu"][2][0], *extras], *VARIANTS["cpu"][3:])
+    VARIANTS["cuda"] = (
+        *VARIANTS["cuda"][:2], [("cuda-torch-windows", ["--index-url", PYTORCH_CUDA]), *extras], *VARIANTS["cuda"][3:]
+    )
+VARIANT_FOR = {"local": "cpu", "nvidia": "cuda"}
+if COLAB_SUPPORTED:
+    VARIANT_FOR["colab"] = "colab"
 
 
 class Cancelled(Exception):
@@ -49,6 +60,18 @@ def fingerprint(variant: str) -> str:
     for name, _ in VARIANTS[variant][2]:
         digest.update((REQUIREMENTS / f"{name}.txt").read_bytes())
     return f"{variant} {digest.hexdigest()}"
+
+
+def move_folder(source: Path, target: Path) -> None:
+    """Windows refuses while a virus scanner or a process that just ended still has a file open."""
+    for attempts_left in reversed(range(20)):
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            if not WINDOWS or not attempts_left:
+                raise
+            time.sleep(0.5)
 
 
 def folder_megabytes(folder: Path) -> int:
@@ -111,18 +134,16 @@ class Installer:
         variant = "cuda" if is_cuda else "cpu"
         current = local == fingerprint(variant)
         ready = bool(local) and models.models_ready()
-        return {
-            "managed": True,
-            "working": self.working,
-            "parts": {
-                "local": {"installed": ready, "outdated": ready and not is_cuda and not current},
-                "nvidia": {
-                    "installed": ready and is_cuda, "outdated": ready and is_cuda and not current,
-                    "gpu": gpu, "problem": problem,
-                },
-                "colab": {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")},
+        parts = {
+            "local": {"installed": ready, "outdated": ready and not is_cuda and not current},
+            "nvidia": {
+                "installed": ready and is_cuda, "outdated": ready and is_cuda and not current,
+                "gpu": gpu, "problem": problem,
             },
         }
+        if COLAB_SUPPORTED:
+            parts["colab"] = {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")}
+        return {"managed": True, "working": self.working, "parts": parts}
 
     def check_ready(self, target: str) -> None:
         if not self.layout.managed:
@@ -255,17 +276,21 @@ class Installer:
             self._run([uv, "venv", "--relocatable", "--managed-python", "--python", python, staging], "Could not install Python")
             for name, extra in steps:
                 self._run(
-                    [uv, "pip", "install", "--python", staging / "bin/python", "--no-deps", *extra,
+                    [uv, "pip", "install", "--python", env_python(staging), "--no-deps", *extra,
                      "-r", REQUIREMENTS / f"{name}.txt"],
                     "Could not install the packages",
                 )
+            if WINDOWS:
+                # torch looks for the runtime here, not beside python.exe.
+                for dll in (staging / "Scripts").glob("msvcp140*.dll"):
+                    shutil.copy2(dll, staging / "Lib/site-packages/torch/lib")
             self._say(self.working, "Checking that it works")
-            self._run([staging / "bin/python", "-c", check], "The installed packages don't work on this computer")
+            self._run([env_python(staging), "-c", check], "The installed packages don't work on this computer")
             (staging / ".installed").write_text(fingerprint(variant))
             if env == "local":
                 self.ocr.stop_idle_worker()
             self._discard(self.envs / env)
-            staging.rename(self.envs / env)
+            move_folder(staging, self.envs / env)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(self.layout.data / "uv-cache", ignore_errors=True)
@@ -275,5 +300,5 @@ class Installer:
         trash = self.envs / f".old-{folder.name}"
         shutil.rmtree(trash, ignore_errors=True)
         if folder.exists():
-            folder.rename(trash)
+            move_folder(folder, trash)
             shutil.rmtree(trash, ignore_errors=True)

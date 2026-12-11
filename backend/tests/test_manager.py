@@ -3,18 +3,24 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 BACKEND = Path(__file__).resolve().parents[1]
 
 
 class Client:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *args: str):
+        browser = root / "browser.sh"
+        browser.write_text(f'#!/bin/sh\necho "$1" >> "{root}/opened"\n')
+        browser.chmod(0o755)
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "mokuro_backend.manager", "--root", str(root)],
+            [sys.executable, "-m", "mokuro_backend.manager", *(args or ("--root", str(root)))],
             cwd=BACKEND,
+            env={**os.environ, "BROWSER": f"{browser} %s"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -119,3 +125,71 @@ def test_exclude_removes_a_volume_and_rejects_outside_paths(client, tmp_path):
     (volume / "1.png").write_bytes(b"x")
     assert "error" not in client.call("volume.exclude", path=str(volume))
     assert not volume.exists()
+
+
+def test_read_creates_the_html_from_an_imported_mokuro(client, tmp_path):
+    volume = tmp_path / "manga/S/巻 1"
+    (volume / "sub").mkdir(parents=True)
+    pages = []
+    for name in ("1.png", "sub/2.png"):
+        Image.new("RGB", (60, 80)).save(volume / name)
+        block = {"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [[[1, 2], [3, 2], [3, 9], [1, 9]]], "lines": [f"漫画{name}"]}
+        pages.append({"version": "0.2.2", "img_width": 60, "img_height": 80, "blocks": [block], "img_path": name})
+    mokuro = volume.parent / "巻 1.mokuro"
+    mokuro.write_text(json.dumps({"version": "0.2.2", "title": "S", "title_uuid": "t", "volume": "巻 1", "volume_uuid": "v", "pages": pages}))
+    before = mokuro.read_bytes()
+
+    assert "error" not in client.call("volume.read", path=str(volume))
+
+    html = (volume.parent / "巻 1.html").read_text(encoding="utf-8")
+    assert "漫画1.png" in html and "漫画sub/2.png" in html
+    assert mokuro.read_bytes() == before
+    assert {p.name for p in volume.parent.iterdir()} == {"巻 1", "巻 1.mokuro", "巻 1.html"}
+
+    # An image the .mokuro doesn't know is reported, not guessed.
+    (volume.parent / "巻 1.html").unlink()
+    Image.new("RGB", (60, 80)).save(volume / "3.png")
+    assert "no text for 3.png" in client.call("volume.read", path=str(volume))["error"]
+
+
+def test_finished_zip_works_fully_without_any_ocr_setup(tmp_path):
+    page = {"version": "0.2.2", "img_width": 60, "img_height": 80, "blocks": [], "img_path": "1.png"}
+    data = {"version": "0.2.2", "title": "S", "title_uuid": "t", "volume": "巻1", "volume_uuid": "v", "pages": [page]}
+    Image.new("RGB", (60, 80)).save(tmp_path / "1.png")
+    for name, html in (("with-html", True), ("without-html", False)):
+        with zipfile.ZipFile(tmp_path / f"{name}.zip", "w") as zf:
+            zf.write(tmp_path / "1.png", f"{name}/巻1/1.png")
+            zf.writestr(f"{name}/巻1.mokuro", json.dumps(data))
+            if html:
+                zf.writestr(f"{name}/巻1.html", "original")
+    library = tmp_path / "lib"
+    client = Client(
+        tmp_path, "--data", str(tmp_path / "data"), "--config", str(tmp_path / "config.json"),
+        "--default-library", str(library), "--uv", str(tmp_path / "no-uv"),
+    )
+    try:
+        assert not client.call("setup.status")["result"]["parts"]["local"]["installed"]
+        zips = [str(tmp_path / "with-html.zip"), str(tmp_path / "without-html.zip")]
+        prepared = client.call("import.prepare", paths=zips)["result"]
+        assert client.call("import.apply", importId=prepared["importId"])["result"]["errors"] == []
+        volumes = client.call("library.list")["result"]
+        assert len(volumes) == 2 and all(v["hasMokuro"] for v in volumes)
+        for number, volume in enumerate(volumes):
+            for method, extra in (("read", {}), ("openInReader", {}), ("export", {"savePath": str(tmp_path / f"out{number}.zip")})):
+                assert "error" not in client.call(f"volume.{method}", path=volume["path"], **extra)
+            assert zipfile.ZipFile(tmp_path / f"out{number}.zip").namelist()
+        assert (library / "with-html/巻1.html").read_text() == "original"
+        assert (library / "without-html/巻1.html").is_file()
+    finally:
+        client.process.stdin.close()
+        client.process.wait(timeout=10)
+
+
+def test_windows_opens_pages_by_path(monkeypatch, tmp_path):
+    from mokuro_backend import manager
+
+    opened = []
+    monkeypatch.setattr(manager, "WINDOWS", True)
+    monkeypatch.setattr(manager.os, "startfile", opened.append, raising=False)
+    manager.open_page(tmp_path / "テスト 第1巻.html")
+    assert opened == [tmp_path / "テスト 第1巻.html"]

@@ -10,16 +10,24 @@ Differences from the original, all of them safety fixes:
   * preparing and applying are separate, so overwrites can be confirmed first.
   * a folder is never overwritten by itself (dropping a folder from manga/).
   * errors are collected and shown rather than printed.
+
+Finished volumes (.mokuro, .html) are only imported from a ZIP, which keeps them
+together with their images. Anywhere else those files are skipped. They are placed
+beside their volume, whatever the folders in the ZIP look like.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import uuid
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .library import COVER_EXTS
+
 IMPORTS_SUBDIR = "imports"
+FINISHED_EXTS = {".mokuro", ".html"}
 
 
 def sort_file_type(list_of_files, dir_list=None, rar_list=None, zip_list=None, single_volume_dir_list=None, depth=0):
@@ -47,6 +55,15 @@ def sort_file_type(list_of_files, dir_list=None, rar_list=None, zip_list=None, s
     return dir_list, rar_list, zip_list, single_volume_dir_list
 
 
+def is_finished_output(file: Path) -> bool:
+    return file.suffix.lower() in FINISHED_EXTS
+
+
+def skip_message(skipped: list[str]) -> str:
+    names = ", ".join(skipped[:3]) + (f" and {len(skipped) - 3} more" if len(skipped) > 3 else "")
+    return f"Skipped {names}. Finished volumes can only be imported as a ZIP that holds the images and the .mokuro file"
+
+
 def extract_zip(zip_list, temp_dir, errors):
     for file in zip_list:
         extract_path = temp_dir / file.stem
@@ -63,6 +80,13 @@ def extract_rar(rar_list, temp_dir, errors):
         return
     import rarfile
 
+    if os.name == "nt":
+        # Their installers don't add them to PATH.
+        programs = os.environ.get("ProgramFiles", r"C:\Program Files")
+        for folder in (rf"{programs}\7-Zip", rf"{programs}\WinRAR"):
+            if folder not in os.environ["PATH"]:
+                os.environ["PATH"] += os.pathsep + folder
+        rarfile.BSDTAR_TOOL = "tar"  # comes with Windows; only used without the others
     for file in rar_list:
         extract_path = temp_dir / file.stem
         try:
@@ -75,8 +99,10 @@ def extract_rar(rar_list, temp_dir, errors):
             errors.append(f"Could not extract {file.name}: {e}")
 
 
-def group_noparent_files(filelist, manga_dir, errors):
+def group_noparent_files(filelist, manga_dir, errors, skipped):
     filelist = [f for f in filelist if not (f.is_dir() or f.suffix.lower() in (".rar", ".zip"))]
+    skipped += [f.name for f in filelist if is_finished_output(f)]
+    filelist = [f for f in filelist if not is_finished_output(f)]
     if not filelist:
         return None
 
@@ -115,7 +141,33 @@ def _would_destroy_source(source: Path, dest: Path) -> bool:
     return source == dest or dest in source.parents
 
 
-def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors):
+def place_finished_output(folders, manga_dir, errors):
+    """Move each extracted .mokuro and .html beside its volume, once the images are in place."""
+    for my_dir, dest_dir in folders:
+        files = [f for f in my_dir.iterdir() if f.is_file() and is_finished_output(f)]
+        loose = [f for f in files if not (my_dir / f.stem).is_dir()]
+        # A single .mokuro among the images belongs to them.
+        inside = len({f.stem for f in loose if f.suffix.lower() == ".mokuro"}) == 1 and any(
+            f.is_file() and f.suffix.lower() in COVER_EXTS for f in dest_dir.iterdir()
+        )
+        for file in files:
+            if file not in loose:
+                target = destination(my_dir / file.stem, False, manga_dir).parent / file.name
+            elif inside:
+                if file.suffix.lower() == ".html" and file.stem != dest_dir.name:
+                    continue  # its links name another folder. Read makes a new one.
+                target = dest_dir.parent / (dest_dir.name + file.suffix.lower())
+            else:
+                target = dest_dir / file.name
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(file, target)
+            except Exception as e:
+                errors.append(f"Could not add {file.name}: {e}")
+
+
+def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped):
+    extracted = []
     for my_dir, is_shallow, is_temp in _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
         dest_path = destination(my_dir, is_shallow, manga_dir)
 
@@ -135,8 +187,14 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
             errors.append(f"Could not create {dest_path}: {e}")
             continue
 
+        if is_temp:
+            extracted.append((my_dir, dest_path))
         for file in my_dir.iterdir():
             if file.is_file():
+                if is_finished_output(file):
+                    if not is_temp:
+                        skipped.append(file.name)
+                    continue
                 try:
                     if is_temp:
                         shutil.move(file, dest_path / file.name)
@@ -144,6 +202,7 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
                         shutil.copy2(file, dest_path / file.name)
                 except Exception as e:
                     errors.append(f"Could not add {file.name}: {e}")
+    place_finished_output(extracted, manga_dir, errors)
 
 
 @dataclass
@@ -156,6 +215,7 @@ class PreparedImport:
     dir_list_temp: list[Path]
     single_volume_temp: list[Path]
     errors: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
     def conflicts(self) -> list[dict]:
         """Existing library folders this import would replace, with what they hold."""
@@ -179,7 +239,7 @@ class PreparedImport:
 
     def apply(self) -> list[str]:
         try:
-            group_noparent_files(self.dropped, self.manga_dir, self.errors)
+            group_noparent_files(self.dropped, self.manga_dir, self.errors, self.skipped)
             move_files(
                 self.dir_list,
                 self.dir_list_temp,
@@ -187,7 +247,10 @@ class PreparedImport:
                 self.single_volume_temp,
                 self.manga_dir,
                 self.errors,
+                self.skipped,
             )
+            if self.skipped:
+                self.errors.append(skip_message(self.skipped))
         finally:
             self.discard()
         return self.errors
@@ -211,6 +274,7 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
     temp_dir.mkdir(parents=True)
 
     errors: list[str] = []
+    skipped: list[str] = []
     existing = []
     for path in dropped_files:
         if path.exists():
@@ -221,6 +285,9 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
     try:
         dir_list, rar_list, zip_list, single_volume = sort_file_type(existing)
         extract_rar(rar_list, temp_dir, errors)
+        for file in [p for p in temp_dir.rglob("*") if p.is_file() and is_finished_output(p)]:
+            skipped.append(file.name)
+            file.unlink()
         extract_zip(zip_list, temp_dir, errors)
         dir_list_temp, _, _, single_volume_temp = sort_file_type(list(temp_dir.iterdir()))
     except Exception:
@@ -236,4 +303,5 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
         dir_list_temp=dir_list_temp,
         single_volume_temp=single_volume_temp,
         errors=errors,
+        skipped=skipped,
     )

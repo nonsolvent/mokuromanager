@@ -36,13 +36,14 @@ export function mockTransport(): Transport {
     path: volumes[i].path, name: volumes[i].name, state, done, total, error, target, uploaded: 0, toUpload: 0, openColab: false,
   });
   const calls: string[] = [];
-  let signedIn = false;
   const parts = new Set<string>();
   (window as any).__mockCalls = calls;
   const scenario = new URLSearchParams(location.search).get("scenario");
+  let signedIn = scenario === "colab" || scenario?.startsWith("installed");
+  if (scenario?.startsWith("installed")) ["local", "colab"].forEach((part) => parts.add(part));
   const methods: Record<string, (p: any) => unknown> = {
-    "system.info": () => ({ managed: scenario === "install", library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
-    "library.list": () => (scenario === "empty" ? [] : volumes),
+    "system.info": () => ({ managed: !!scenario?.startsWith("install"), colabSupported: scenario !== "windows", library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
+    "library.list": () => (scenario?.endsWith("empty") ? [] : volumes),
     "library.thumbs": ({ covers }) => {
       covers.forEach((c: string) => {
         const i = Number(c.split("/").pop());
@@ -66,7 +67,8 @@ export function mockTransport(): Transport {
       return new Promise((resolve) => setTimeout(() => { parts.add(part); resolve({ cancelled: false }); }, 1500));
     },
     "setup.remove": ({ part }) => { parts.delete(part); },
-    "colab.status": () => ({ installed: true, email: signedIn ? "you@example.com" : null }),
+    // As slow as the real check.
+    "colab.status": () => new Promise((resolve) => setTimeout(() => resolve({ installed: true, email: signedIn ? "you@example.com" : null }), 2000)),
     "colab.logs": () => (scenario === "colab" ? ["14:02:10  Asking Google for a free T4 machine", "14:02:31  Machine started. Installing mokuro", "14:02:40  Downloading torch (858.1MiB)", "14:04:02  Installation finished", "14:04:03  Uploading part 2 of 6 (32 pages, 15.8 MB)"] : []),
     "colab.connect": () => ({ needsCode: true, email: null }),
     "colab.submitCode": () => { signedIn = true; return { email: "you@example.com" }; },
@@ -80,6 +82,7 @@ export function mockTransport(): Transport {
       event("job.updated", { path, name: v.name, target, state: "queued", done: 0, total: 0, uploaded: 0, toUpload: 0, error: null });
     },
     "volume.read": ({ path }) => { calls.push(`read ${path}`); },
+    "volume.openInReader": ({ path }) => { calls.push(`openInReader ${path}`); },
     "volume.export": ({ path, savePath }) => { calls.push(`export ${path} -> ${savePath}`); },
     "volume.exclude": ({ path }) => {
       const index = volumes.findIndex((v) => v.path === path);

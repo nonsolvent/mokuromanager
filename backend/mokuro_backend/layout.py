@@ -1,4 +1,4 @@
-"""Where things are: in a project folder, or as the installed AppImage."""
+"""Where things are: in a project folder, or as the installed app (AppImage or Windows)."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
+WINDOWS = os.name == "nt"
+# Google's Colab tool only supports Linux and macOS.
+COLAB_SUPPORTED = not WINDOWS
+
+
+def env_python(env: Path) -> Path:
+    return env / ("Scripts/python.exe" if WINDOWS else "bin/python")
 
 
 @dataclass
@@ -31,12 +38,12 @@ class Layout:
     @classmethod
     def installed(cls, data: Path, config: Path, default_library: Path, uv: Path) -> Layout:
         layout = cls(
-            data, data, data / "envs/local/bin/python", data / "envs/colab/bin/colab", None, True, config, uv
+            data, data, env_python(data / "envs/local"), data / "envs/colab/bin/colab", None, True, config, uv
         )
         try:
             layout.library = Path(json.loads(config.read_text(encoding="utf-8"))["library"])
         except FileNotFoundError:
-            # First launch. From here on the library stays put, even if the AppImage moves.
+            # First launch. From here on the library stays put, even if the app moves.
             try:
                 layout.set_library(default_library)
             except OSError:

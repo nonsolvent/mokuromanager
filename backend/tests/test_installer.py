@@ -164,3 +164,9 @@ def test_files_written_without_torch_match_mokuros(tmp_path):
         assert data.pop("title_uuid") and data.pop("volume_uuid")
         outputs.append((json.dumps(data), (volume.parent / "巻 1.html").read_bytes()))
     assert outputs[0] == outputs[1]
+
+
+def test_windows_lists_match_the_others():
+    cuda = pins("cuda")
+    assert pins("cuda-torch-windows") == {k: cuda[k] + "+cu128" for k in ("torch", "torchvision")}
+    assert not set(pins("windows")) & set(cuda)

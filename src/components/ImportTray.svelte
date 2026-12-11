@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
 
   const pathParts = (path: string) => {
-    const index = path.lastIndexOf("/");
+    const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     return { dir: path.slice(0, index + 1), name: path.slice(index + 1) };
   };
   const iconFor = (path: string) => {

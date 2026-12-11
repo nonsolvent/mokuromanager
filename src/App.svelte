@@ -34,6 +34,13 @@
     return result;
   });
 
+  // Whether the buttons still fit beside the title. If not, the switch goes below the title with them.
+  const HEADER_PADDING = 22;
+  const HEADER_GAP = 12;
+  let headerWidth = $state(0);
+  let brandWidth = $state(0);
+  let buttonsWidth = $state(0);
+  const stacked = $derived(brandWidth + HEADER_GAP + buttonsWidth + 2 * HEADER_PADDING + 1 > headerWidth);
   const readyCount = $derived(app.volumes.filter((v) => v.hasMokuro).length);
 
   const addFiles = async () => app.addToTray(await pickFiles());
@@ -62,16 +69,20 @@
   </main>
 {:else}
   <div class="shell">
-    <header class="top">
-      <div class="brand">
-        <span class="logo" aria-hidden="true">{@html logo}</span>
-        <h1>mokuro manager</h1>
-        {#if app.volumes.length}
-          <span class="muted small count">{app.volumes.length} {app.volumes.length === 1 ? "volume" : "volumes"} · {readyCount} ready to read</span>
-        {/if}
+    <header class="top" class:stacked bind:clientWidth={headerWidth}>
+      <div class="left">
+        <div class="title-line">
+          <div class="brand" bind:offsetWidth={brandWidth}>
+            <span class="logo" aria-hidden="true">{@html logo}</span>
+            <h1>mokuro manager</h1>
+            {#if app.volumes.length}
+              <span class="muted small count">{app.volumes.length} {app.volumes.length === 1 ? "volume" : "volumes"} · {readyCount} ready to read</span>
+            {/if}
+          </div>
+        </div>
+        {#if app.colabSupported}<ProcessingSwitch />{/if}
       </div>
-      <div class="add">
-        <ProcessingSwitch />
+      <div class="buttons" bind:offsetWidth={buttonsWidth}>
         <button class="btn" onclick={addFiles}><Icon name="file" />Pick files</button>
         <button class="btn" onclick={addFolder}><Icon name="folder" />Pick folders</button>
         {#if app.managed}
@@ -173,15 +184,24 @@
 
 <style>
   .shell { position: relative; display: flex; flex-direction: column; height: 100%; }
-  .top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 22px; }
-  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  /* Wide: title, switch, buttons. Narrower: the switch goes to a second line. Stacked: the title
+     has its own line, and the switch and buttons share the next one or split over two. */
+  .top { flex: none; display: flex; align-items: flex-start; gap: 8px 12px; padding: 14px 22px; }
+  .left { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px 28px; flex-wrap: wrap; }
+  .title-line { display: flex; }
+  .top.stacked { flex-wrap: wrap; align-items: center; }
+  .stacked .left { display: contents; }
+  .stacked .title-line { flex: 0 0 100%; }
+  .stacked .buttons { min-height: 0; }
+  .brand { flex: none; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
   .logo { width: 44px; height: 44px; flex: none; display: block; }
   .logo :global(svg) { display: block; width: 100%; height: 100%; shape-rendering: geometricPrecision; }
   .logo :global(path) { fill: var(--accent); }
   .square { width: 36px; padding: 0; }
   h1 { font-size: 18px; font-weight: 700; white-space: nowrap; }
   .count { margin-left: 6px; white-space: nowrap; }
-  .add { display: flex; gap: 8px; flex-wrap: wrap; }
+  /* As tall as the logo, to sit level with it. */
+  .buttons { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 44px; margin-left: auto; }
 
   .setup {
     flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;

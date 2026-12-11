@@ -11,6 +11,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
   - `ocr_service.py`: FIFO job queue, owns worker lifecycle.
   - `ocr_worker.py`: worker entry. `ocr_engine.py`: batched OCR, progress.
   - `colab.py`: sign-in, Colab machine lifecycle, uploads. `colab_worker.py`: runs on the Colab machine only.
+  - `reader.py`: hands a volume to reader.mokuro.app.
   - `models.py`: model check and download, no torch. `protocol.py`: NDJSON channel.
 - `backend/tests/`: pytest.
 - Root `*.py` (`window.py`, `move_files.py`, ...): original Tk app. Reference for behaviour; not used by the new app.
@@ -20,7 +21,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Python: `mokurovenv/bin/python` (uv CPython 3.11.18; bin/python3 is a symlink to it).
 - Tests: `mokurovenv/bin/python -m pytest backend/tests -q -p no:cacheprovider`
 - Types: `npx svelte-check --tsconfig ./tsconfig.json`
-- App: `npm run tauri dev`. UI only: `npm run dev`, `?scenario=busy|empty|setup|conflict|colab`.
+- App: `npm run tauri dev`. UI only: `npm run dev`, `?scenario=busy|empty|setup|conflict|colab|install|installed|installed-empty|windows`.
 - Add Python deps: `uv pip install --python mokurovenv/bin/python <pkg>`. Do not recreate the venv.
 - Shell is zsh: unquoted `$VAR` does not word-split.
 
@@ -30,9 +31,12 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - No quantized or ONNX models: owner rejected them. OCR text must match mokuro's original pipeline.
 - Keep both outputs: `<vol>.mokuro` and `<vol>.html` (`as_one_file=True`), both written beside the volume folder. `Read` opens the html.
 - `manga/` layout must match the original app. Any change to `file_import.py` rules needs owner approval.
-- Protocol stdout: `Channel()` dups fd 1 and points fd 1 at stderr. Never write protocol data any other way. Worker stderr goes to a log file, never an undrained pipe.
+- Protocol stdout: `Channel()` dups fd 1 and points fd 1 at stderr. `claim_stdin()` does the same for fd 0: on Windows, a thread waiting on stdin made `import torch` hang while loading numpy's DLLs. Never read `sys.stdin` directly or write protocol data any other way. Worker stderr goes to a log file, never an undrained pipe.
 - Cancel = kill worker. Resume relies on mokuro's per-page `_ocr/<vol>/*.json`.
 - Only `temp/imports/` is ours to delete. Legacy dirs in `temp/` stay untouched.
+
+## Releases
+- The version is in `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`, and matches the GitHub release number.
 
 ## AppImage
 - Build: `packaging/build.sh` → `release/`. Docker on Ubuntu 22.04 for old glibc. WebKitGTK is not bundled (owner's choice); `AppRun` checks for it and shows the install command.
@@ -43,6 +47,17 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Library path is in the config from first launch on. A missing library is reported, never recreated.
 - JS `@tauri-apps/*` must stay on the same minor as the Rust crates, or `tauri build` fails. Crates are held back by Debian's Rust 1.85.
 - Tested: full first launch, Colab tool and CPU setup, OCR output identical to `mokurovenv`. Untested: NVIDIA setup (no GPU here).
+
+## Windows
+- Build: `packaging/build-windows.sh` → `release/mokuro-manager-x64-setup.exe`. Cross-built in Docker (mingw, NSIS 3.11), unsigned, per-user install. No portable version (owner's choice).
+- Same UI and backend as Linux. Differences: `WINDOWS` in `layout.py`, `#[cfg(windows)]` in `main.rs`, `tauri.windows.conf.json`.
+- The installer brings Python and the `base` packages, precompiled, so there is no `launch.sh` step. The `local` env is installed by the app as on Linux. WebView2 is downloaded if missing.
+- Data in `%LOCALAPPDATA%\mokuromanager`, config in `%APPDATA%\mokuromanager`, default library `%USERPROFILE%\manga`.
+- Extra lists: `windows.txt`, `windows-runtime.txt` (msvcp140 for torch, copied into `torch/lib`), `cuda-torch-windows.txt` (PyPI's torch is CPU-only there).
+- `PYTHONUTF8=1` is required: mokuro reads its own files without naming an encoding.
+- No Colab (`COLAB_SUPPORTED`): Google's CLI doesn't support Windows. Owner's plan for later: WSL. Try the CLI natively first. `_stop_detached` needs a Windows version too.
+- Open local files with `open_page`: `webbrowser` with a `file://` link fails on Japanese names there and falls back to Internet Explorer.
+- Tested in a Windows 10 22H2 VM (`virsh -c qemu:///session`, `win10-mokuro`, snapshot `clean-windows`): install, update, import, Mokuro Reader link, CPU setup, OCR, Read. Untested: NVIDIA, RAR through Windows' `tar`, Windows 11.
 
 ## Colab (`Processing: Local | Colab`)
 - Status: the owner ran one volume on a real free T4 from the AppImage: it worked, with about 1.5 min for the package install. Keeping the machine for the session, the crash watcher and replacing a removed machine came later and are only tested with a fake CLI (`test_colab.py`). Don't run or upload anything to real Colab unasked.
@@ -55,6 +70,14 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Unaccepted Colab terms can't be told apart from no free machine (same HTTP 502-504). `MaybeTermsError` says so and offers to open Colab.
 - A Colab failure also pauses waiting Colab jobs. The user picks Retry on Colab or Finish locally; never fall back to the CPU automatically.
 
+## Open in Mokuro Reader (`reader.py`)
+- Third-party site, source: github.com/Gnathonic/mokuro-reader (`html-download-provider.ts`). Link: `https://reader.mokuro.app/#/upload?cbz=<url>`. It fetches the `.cbz`, then `.mokuro` and an optional `.webp` cover at the same path. Series and volume names for its prompt come from the last two path parts. mokuro.moe's catalog uses the same link.
+- `<url>` is a server on 127.0.0.1 in the manager, started on first use, with a random token per link and CORS for the reader only. Links die with the app.
+- Standalone volumes get their own series in the served `.mokuro`: mokuro names the series after the parent folder, i.e. "manga". The file on disk is unchanged.
+- The reader always asks to confirm and warns that the address is this device. Firefox and Chromium also ask for local network permission; until that is answered, the import sits at 5% (Firefox) or fails (Chromium, if denied). None of this can be skipped from our side.
+- Importing a volume it already has (same `volume_uuid`) ends in "already exists"; progress is kept.
+- Tested against the live site with headless Firefox 153 and Chromium 156, permissions pre-granted.
+
 ## Import rules (`file_import.py`, verified against the original)
 - Top-level dir or archive stem → `manga/<name>`.
 - Nested dir at any depth → `manga/<parent.name>/<name>` (deep trees flatten; `A/B/C` → `manga/B/C`).
@@ -63,6 +86,8 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Loose non-archive files → one `manga/unnamed_volume_<8hex>/`.
 - Archives inside dropped folders are also extracted, and also copied as files. `.cbz` is a loose file.
 - Sources are copied; extracted files are moved.
+- `.mokuro` and `.html` are only imported from a `.zip` (owner's rule). From folders, loose files and RARs they are skipped with a message.
+- From a ZIP they go beside their volume in any layout (`place_finished_output`). Such a volume must be fully usable with no OCR set up.
 - A zip with a root folder gives `manga/S/S/...` for root-level files. Intended by parity; exported ZIPs rely on it to land next to their `.mokuro`.
 
 ## Deliberate differences from the original
@@ -75,10 +100,13 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Added Exclude (`library.exclude_volume`): after confirmation, deletes the volume, its `.mokuro`, `.html` and `_ocr` data from `manga/`, then any emptied title folder. Keeps volumes nested inside it. Refused while OCR is active. Import sources are untouched.
 
 ## UI rules kept from the original
-Volume = dir directly holding an image (jpg/jpeg/png/gif/bmp/webp); mokuro only OCRs jpg/jpeg/png/webp. Generate is off if `.mokuro` exists. Read needs `.html`. Export needs `.mokuro`. Export contains the folder plus `.mokuro`, no html.
+Volume = dir directly holding an image (jpg/jpeg/png/gif/bmp/webp); mokuro only OCRs jpg/jpeg/png/webp. Generate is off if `.mokuro` exists. Read needs `.html` or `.mokuro`: a missing `.html` is made from the `.mokuro` by `finish.py --html`, without torch. Open in Mokuro Reader (added) and Export need `.mokuro`. Export contains the folder plus `.mokuro`, no html.
+
+## Header (owner's rules)
+Wide: title, switch beside it, buttons at the right edge. Narrower: the switch drops to a second line. If the buttons don't fit beside the title, the title has its own line and the switch is never on it. Buttons always end at the right edge, nothing is hidden, and nothing moves when switching Local/Colab (status width and bold text are reserved). `App.svelte` measures this (`stacked`). Check changes in WebKitGTK, with the Setup button shown.
 
 ## Theme
-`lib/theme.svelte.ts`: follows the system until toggled, choice kept in localStorage. The window theme is only set for an explicit choice. Logo is `src/assets/logo.svg`: a flat book (spine and cover, no label) on the left, 漫 over 経 on the right (outlines, Zen Kaku Gothic New 500, normal proportions); outer edges form an exact square. `src-tauri/icons/icon.png` is rendered from it.
+`lib/theme.svelte.ts`: follows the system until toggled, choice kept in localStorage. The window theme is only set for an explicit choice. Logo is `src/assets/logo.svg`: a flat book (spine and cover, no label) on the left, 漫 over 管 (漫画管理, owner's choice) on the right (outlines, Zen Kaku Gothic New 500, normal proportions); outer edges form an exact square. `src-tauri/icons/icon.png` and `icon.ico` (Windows) are rendered from it.
 
 ## Performance notes
 - Batching: `CPU_BATCH_SIZE`, `CUDA_BATCH_SIZE` in `ocr_engine.py`. Crops are sorted by width within a page because decoding runs until the batch's longest text ends.

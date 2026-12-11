@@ -61,6 +61,7 @@ class AppState {
   colabDialog = $state(false);
   // The installed app sets itself up. In a project folder all of this stays unused.
   managed = $state(false);
+  colabSupported = $state(true);
   library = $state<string | null>(null);
   libraryFound = $state(true);
   preparing = $state<string | null>(null);
@@ -153,6 +154,7 @@ class AppState {
   private async loadInfo() {
     const info = await call("system.info");
     this.managed = info.managed;
+    this.colabSupported = info.colabSupported;
     this.library = info.library;
     this.libraryFound = info.libraryFound;
     this.modelsReady = info.modelsReady;
@@ -202,7 +204,7 @@ class AppState {
 
   async installEverything() {
     const { nvidia } = this.setup.parts;
-    if (await this.install(nvidia?.gpu && !nvidia.problem ? "nvidia" : "local")) await this.install("colab");
+    if (await this.install(nvidia?.gpu && !nvidia.problem ? "nvidia" : "local") && this.colabSupported) await this.install("colab");
   }
 
   async cancelSetup() {
@@ -224,11 +226,28 @@ class AppState {
       this.setupDialog = true;
       return;
     }
-    if (localStorage.getItem(CONSENT_KEY) && (this.colab.email || (await this.checkColab()))) this.setTarget("colab");
-    else this.colabDialog = true;
+    if (!localStorage.getItem(CONSENT_KEY)) {
+      this.colabDialog = true;
+      return;
+    }
+    // Switch right away: checking the sign-in takes a few seconds.
+    this.setTarget("colab");
+    if (this.colab.email || (await this.checkColab())) return;
+    // Unless the user has gone back to Local meanwhile.
+    if (this.target === "colab") {
+      this.setTarget("local");
+      this.colabDialog = true;
+    }
   }
 
-  async checkColab(): Promise<boolean> {
+  private colabCheck: Promise<boolean> | null = null;
+
+  checkColab(): Promise<boolean> {
+    this.colabCheck ??= this.askColabStatus().finally(() => (this.colabCheck = null));
+    return this.colabCheck;
+  }
+
+  private async askColabStatus(): Promise<boolean> {
     this.colab.checking = true;
     try {
       Object.assign(this.colab, await call("colab.status"));
@@ -401,6 +420,15 @@ class AppState {
 
   async read(path: string) {
     await call("volume.read", { path }).catch((e) => this.notify("error", e.message));
+  }
+
+  async openInReader(volume: Volume) {
+    try {
+      await call("volume.openInReader", { path: volume.path });
+      this.notify("info", "Confirm the import in your browser, and allow access to this device if it asks. Keep this app open until it finishes.");
+    } catch (e) {
+      this.notify("error", (e as Error).message);
+    }
   }
 
   async exclude(volume: Volume) {

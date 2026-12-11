@@ -6,10 +6,14 @@
   } = $props();
 
   let dialog: HTMLDialogElement;
-  onMount(() => dialog.showModal());
+  onMount(() => {
+    dialog.showModal();
+    // Otherwise the first button gets the focus, and with it a ring nobody asked for. Tab still goes there.
+    if (document.activeElement?.tagName !== "INPUT") dialog.focus();
+  });
 </script>
 
-<dialog bind:this={dialog} oncancel={(e) => { e.preventDefault(); onclose(); }}>
+<dialog tabindex="-1" bind:this={dialog} oncancel={(e) => { e.preventDefault(); onclose(); }}>
   <h2>{title}</h2>
   <div class="body">{@render children()}</div>
   <div class="actions">{@render actions()}</div>
@@ -19,6 +23,7 @@
   dialog {
     width: min(460px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 10px;
     background: var(--surface); color: var(--ink); box-shadow: var(--shadow);
+    outline: none;
   }
   dialog::backdrop { background: var(--overlay); }
   h2 { font-size: 18px; font-weight: 700; }

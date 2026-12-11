@@ -8,20 +8,20 @@ from __future__ import annotations
 
 import os
 import queue
-import sys
 import threading
 import traceback
 from pathlib import Path
+from typing import TextIO
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-from .protocol import Channel
+from .protocol import Channel, claim_stdin
 
 
-def read_commands(commands: queue.Queue) -> None:
+def read_commands(stdin: TextIO, commands: queue.Queue) -> None:
     import json
 
-    for line in sys.stdin:
+    for line in stdin:
         if line.strip():
             commands.put(json.loads(line))
     # The manager has gone away, even if it was killed. Don't outlive it.
@@ -31,7 +31,7 @@ def read_commands(commands: queue.Queue) -> None:
 def main() -> None:
     channel = Channel()
     commands: queue.Queue = queue.Queue()
-    threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
+    threading.Thread(target=read_commands, args=(claim_stdin(), commands), daemon=True).start()
 
     import torch
     from mokuro.cache import cache

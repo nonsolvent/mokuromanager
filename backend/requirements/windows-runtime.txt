@@ -1,0 +1,2 @@
+# Microsoft's C++ runtime, which torch needs and a fresh Windows doesn't have.
+msvc-runtime==14.44.35112

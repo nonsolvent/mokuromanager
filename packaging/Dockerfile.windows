@@ -1,0 +1,15 @@
+# Cross-builds the Windows version. Uses the AppImage image, which has Rust and Node.
+FROM mokuromanager-build
+RUN apt-get update && apt-get install -y --no-install-recommends mingw-w64 nsis unzip && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-pc-windows-gnu && chmod -R a+rwX /opt/cargo /opt/rustup
+RUN curl -fsSL -o /tmp/uv.zip https://github.com/astral-sh/uv/releases/download/0.13.8/uv-x86_64-pc-windows-msvc.zip \
+    && unzip -j /tmp/uv.zip uv.exe -d /opt && rm /tmp/uv.zip
+# Tauri needs NSIS 3.09 or newer and Ubuntu 22.04 has 3.08. The compiler is built here, the rest is NSIS's own Windows release.
+RUN apt-get update && apt-get install -y --no-install-recommends scons zlib1g-dev bzip2 && rm -rf /var/lib/apt/lists/* \
+    && cd /tmp && curl -fsSL -o nsis.zip "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip" \
+    && curl -fsSL -o nsis.tar.bz2 "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2" \
+    && unzip -q nsis.zip -d /opt && mv /opt/nsis-3.11 /opt/nsis && tar -xjf nsis.tar.bz2 && cd nsis-3.11-src \
+    && scons SKIPSTUBS=all SKIPPLUGINS=all SKIPUTILS=all SKIPMISC=all NSIS_CONFIG_CONST_DATA_PATH=no VERSION=3.11 PREFIX=/opt/nsis-build install-compiler \
+    && cp "$(find /opt/nsis-build -name makensis -type f | head -1)" /usr/local/bin/makensis \
+    && chmod -R a+rX /opt/nsis && rm -rf /tmp/nsis* /opt/nsis-build
+ENV NSISDIR=/opt/nsis

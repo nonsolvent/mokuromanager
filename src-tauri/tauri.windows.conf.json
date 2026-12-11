@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "mokuro manager",
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "resources": {
+      "../windows/python/": "python/",
+      "../windows/backend/": "backend/",
+      "../windows/uv.exe": "uv.exe",
+      "../windows/WebView2Loader.dll": "WebView2Loader.dll"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico" }
+    }
+  }
+}

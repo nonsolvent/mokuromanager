@@ -2,7 +2,7 @@
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 
-Run from source, or run the AppImage on releases.
+Run from source, or use the AppImage (Linux) or the installer (Windows) on releases.
 
 ![Empty library, ready to import](photos/photo1.png)
 
@@ -10,9 +10,10 @@ Run from source, or run the AppImage on releases.
 
 Point it at raw manga and it turns each volume into a book you can read with selectable text.
 
-- **Import** — drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers and thumbnails, in the same layout mokuro expects.
+- **Import** — drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers and thumbnails, in the same layout mokuro expects. Volumes that already have OCR can be imported too, as a `.zip` with the images and the `.mokuro` file, and read without setting up OCR.
 - **OCR** — generate OCR for one volume or queue several. Jobs can be cancelled and resumed, and finished volumes are marked ready to read.
 - **Read** — opens the generated HTML in your browser: the original pages with a selectable Japanese text layer.
+- **Open in Mokuro Reader** — sends the volume to [reader.mokuro.app](https://reader.mokuro.app), which keeps its own library and reading progress. Confirm the import there, and allow access to this device if the browser asks. The volume goes directly from the app to your browser, so keep the app open until the import finishes.
 - **Manage** — export a volume as ZIP, inspect it, or remove it from the library.
 
 ![A volume in the library and its actions](photos/photo2.png)
@@ -44,6 +45,12 @@ mokuro is powerful but command-line only. This keeps the same output and adds a 
 - Optional: `unrar`, `unar` or 7zip to import `.rar` files
 - Optional: an NVIDIA driver, version 525 or newer, for NVIDIA support
 
+## Windows
+
+Run the setup file. It needs Windows 10 or 11 (64-bit) and no admin rights. Windows may warn about an unknown publisher, because the file isn't signed. WebView2 is installed if it's missing.
+
+Google Colab isn't available on Windows yet, so OCR runs on your CPU or NVIDIA GPU. To import `.rar` files, install 7-Zip or WinRAR.
+
 ## How it fits together
 
 ```
@@ -65,6 +72,7 @@ npm install
 npm run tauri dev       # run the app
 npm run tauri build     # release binary for this PC only, in src-tauri/target/release
 packaging/build.sh      # AppImage for other PCs, in release/ (needs Docker)
+packaging/build-windows.sh  # Windows installer, in release/ (built on Linux, needs Docker)
 npm run test:backend    # backend tests
 ```
 

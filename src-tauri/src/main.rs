@@ -27,7 +27,40 @@ fn project_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The Windows installer brings Python and the basic packages, so there is nothing to prepare.
+#[cfg(windows)]
+fn installed_command() -> Option<(Command, PathBuf)> {
+    let app = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let python = app.join("python").join("python.exe");
+    if !python.exists() {
+        return None;
+    }
+    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("mokuromanager");
+    let config = PathBuf::from(std::env::var_os("APPDATA")?).join("mokuromanager");
+    let library = PathBuf::from(std::env::var_os("USERPROFILE")?).join("manga");
+    let mut command = Command::new(python);
+    command
+        .args(["-m", "mokuro_backend.manager", "--data"])
+        .arg(&data)
+        .arg("--config")
+        .arg(config.join("config.json"))
+        .arg("--default-library")
+        .arg(library)
+        .arg("--uv")
+        .arg(app.join("uv.exe"))
+        .env_remove("PYTHONHOME")
+        .env("PYTHONPATH", app.join("backend"))
+        .env("PYTHONUNBUFFERED", "1")
+        // mokuro reads its own files without naming an encoding.
+        .env("PYTHONUTF8", "1")
+        .env("MOKUROMANAGER_MODELS", data.join("models"))
+        .env("HF_HOME", data.join("models").join("huggingface"))
+        .env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1");
+    Some((command, data))
+}
+
 /// The AppImage's own start script, which also installs Python when needed.
+#[cfg(not(windows))]
 fn installed_command() -> Option<(Command, PathBuf)> {
     let launcher = std::env::var_os("MOKUROMANAGER_LAUNCHER")?;
     let data = PathBuf::from(std::env::var_os("MOKUROMANAGER_DATA")?);
@@ -62,6 +95,13 @@ fn spawn_backend(app: &tauri::AppHandle) -> Result<(), String> {
     fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
     let log_path = state_dir.join("manager.log");
     let log = File::create(&log_path).map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let mut child = command
         .stdin(Stdio::piped())

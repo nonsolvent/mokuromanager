@@ -10,7 +10,20 @@ import json
 import os
 import sys
 import threading
-from typing import Any
+from typing import Any, TextIO
+
+
+def claim_stdin() -> TextIO:
+    """The same for stdin: keep it for ourselves and leave an empty one in its place.
+
+    On Windows this also prevents a deadlock. While one thread waits for the next line,
+    anything else that looks at stdin hangs, and many DLLs do when they are loaded.
+    """
+    commands = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    return commands
 
 
 class Channel:

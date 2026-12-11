@@ -2,6 +2,8 @@
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from mokuro_backend import file_import, library
 
 
@@ -157,3 +159,58 @@ def test_bad_archive_is_reported_and_others_still_import(tmp_path):
 def test_missing_path_is_reported(tmp_path):
     _, errors = do_import([tmp_path / "nope"], tmp_path)
     assert "Not found" in errors[0]
+
+
+def test_finished_output_is_only_imported_from_a_zip(tmp_path):
+    write(tmp_path / "in/S/V/1.png")
+    write(tmp_path / "in/S/V.mokuro", "{}")
+    write(tmp_path / "in/S/V.HTML")
+    _, errors = do_import([tmp_path / "in/S"], tmp_path)
+    assert tree(tmp_path / "manga") == {"S/V/1.png"}
+    assert len(errors) == 1 and "V.mokuro" in errors[0] and "ZIP" in errors[0]
+
+    archive = make_zip(tmp_path / "in/Z.zip", {"V/1.png": "x", "V.mokuro": "{}", "V.html": "x"})
+    _, errors = do_import([archive], tmp_path)
+    assert {"Z/V/1.png", "Z/V.mokuro", "Z/V.html"} <= tree(tmp_path / "manga") and not errors
+
+
+def test_loose_finished_output_is_refused(tmp_path):
+    _, errors = do_import([write(tmp_path / "in/V.mokuro", "{}"), write(tmp_path / "in/V.html")], tmp_path)
+    assert tree(tmp_path / "manga") == set() and not list((tmp_path / "manga").iterdir())
+    assert "V.mokuro, V.html" in errors[0]
+
+
+def test_finished_output_in_a_rar_is_skipped(tmp_path, monkeypatch):
+    def fake_extract(rar_list, temp_dir, errors):
+        write(temp_dir / "R/V/1.png")
+        write(temp_dir / "R/V.mokuro", "{}")
+
+    monkeypatch.setattr(file_import, "extract_rar", fake_extract)
+    _, errors = do_import([write(tmp_path / "in/R.rar")], tmp_path)
+    assert tree(tmp_path / "manga") == {"R/V/1.png"} and "V.mokuro" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "archive,members,volume",
+    [
+        ("Vol.zip", ["Vol/1.png", "Vol.mokuro", "Vol.html"], "Vol/Vol"),
+        ("S.zip", ["V1/1.png", "V1.mokuro", "V1.html", "V2/1.png", "V2.mokuro", "V2.html"], "S/V1"),
+        ("S.zip", ["S/V1/1.png", "S/V1.mokuro", "S/V1.html"], "S/V1"),
+        ("download.zip", ["S/V1/1.png", "S/V1.mokuro", "S/V1.html"], "S/V1"),
+        ("download.zip", ["a/S/V1/1.png", "a/S/V1.mokuro", "a/S/V1.html"], "S/V1"),
+        ("V1.zip", ["1.png", "V1.mokuro", "V1.html"], "V1"),
+        ("S.zip", ["V1/1.png", "V1/V1.mokuro", "V1/V1.html"], "S/V1"),
+    ],
+)
+def test_finished_zip_is_recognised_in_any_layout(tmp_path, archive, members, volume):
+    _, errors = do_import([make_zip(tmp_path / "in" / archive, dict.fromkeys(members, "{}"))], tmp_path)
+    manga = tmp_path / "manga"
+    found = library.scan(manga)
+    assert not errors
+    assert str(manga / volume) in [v["path"] for v in found]
+    assert all(v["hasMokuro"] and v["hasHtml"] for v in found)
+
+
+def test_html_for_another_folder_name_is_left_out(tmp_path):
+    do_import([make_zip(tmp_path / "in/renamed.zip", {"1.png": "x", "V1.mokuro": "{}", "V1.html": "x"})], tmp_path)
+    assert tree(tmp_path / "manga") == {"renamed/1.png", "renamed.mokuro"}

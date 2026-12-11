@@ -49,7 +49,8 @@
     </button>
   {/if}
   <hr />
-  <button role="menuitem" disabled={!volume.hasHtml} onclick={() => run(() => app.read(volume.path))}><Icon name="book" />Read</button>
+  <button role="menuitem" disabled={!volume.hasHtml && !volume.hasMokuro} onclick={() => run(() => app.read(volume.path))}><Icon name="book" />Read</button>
+  <button role="menuitem" disabled={!volume.hasMokuro} onclick={() => run(() => app.openInReader(volume))}><Icon name="external" />Open in Mokuro Reader</button>
   <button role="menuitem" disabled={!volume.hasMokuro} onclick={() => run(() => app.exportZip(volume))}><Icon name="zip" />Export ZIP</button>
   <button role="menuitem" onclick={() => run(() => oninfo(volume))}><Icon name="info" />Info</button>
   <hr />

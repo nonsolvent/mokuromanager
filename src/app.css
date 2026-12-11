@@ -69,7 +69,8 @@ h1, h2, h3, p { margin: 0; }
 
 button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
 button:disabled { cursor: default; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* For controls only. A dialog holds the focus when it opens, but is nothing to press. */
+:focus-visible:not(dialog) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import threading
 import traceback
@@ -21,19 +22,30 @@ from pathlib import Path
 from . import file_import, library, models
 from .colab import Colab
 from .installer import Installer
-from .layout import Layout
+from .layout import COLAB_SUPPORTED, WINDOWS, Layout
 from .ocr_service import OcrService
-from .protocol import Channel
+from .protocol import Channel, claim_stdin
+from .reader import ReaderServer
+
+
+def open_page(html: Path) -> None:
+    if WINDOWS:
+        # Windows can't find file:// links with Japanese names, and webbrowser then falls back to Internet Explorer.
+        os.startfile(html)
+    else:
+        webbrowser.open(html.as_uri())
 
 
 class Manager:
     def __init__(self, layout: Layout, channel: Channel):
         self.layout = layout
         self.channel = channel
+        self.commands = claim_stdin()
         self.state_dir = layout.data
         self.thumb_dir = self.state_dir / "thumbs"
         self.pending_imports: dict[str, file_import.PreparedImport] = {}
         self.import_lock = threading.Lock()
+        self.html_lock = threading.Lock()
         self.downloading = threading.Lock()
         self.requests = ThreadPoolExecutor(max_workers=4, thread_name_prefix="request")
         self.thumbs = ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 4), thread_name_prefix="thumb")
@@ -48,6 +60,7 @@ class Manager:
             colab=self.colab,
             local_python=layout.local_python,
         )
+        self.reader = ReaderServer(self.state_dir)
         self.installer = Installer(layout, channel.event, self.ocr, self.colab)
         self.methods = {
             "system.info": self.system_info,
@@ -74,6 +87,7 @@ class Manager:
             "colab.cancelConnect": self.colab.cancel_connect,
             "colab.disconnect": self.disconnect_colab,
             "volume.read": self.read_volume,
+            "volume.openInReader": self.open_in_reader,
             "volume.export": self.export_volume,
             "volume.exclude": self.exclude_volume,
             "models.download": self.download_models,
@@ -105,6 +119,7 @@ class Manager:
     def system_info(self) -> dict:
         return {
             "managed": self.layout.managed,
+            "colabSupported": COLAB_SUPPORTED,
             "library": str(self.layout.library) if self.layout.library else None,
             "libraryFound": self.layout.library_found(),
             "device": self.ocr.device,
@@ -148,10 +163,29 @@ class Manager:
             prepared.discard()
 
     def read_volume(self, path: str) -> None:
-        html = library.html_path(self.volume(path))
-        if not html.exists():
-            raise FileNotFoundError(f"{html.name} does not exist yet")
-        webbrowser.open(html.resolve().as_uri())
+        folder = self.volume(path)
+        html = library.html_path(folder)
+        with self.html_lock:
+            if not html.exists():
+                self.make_html(folder)
+        open_page(html.resolve())
+
+    def make_html(self, folder: Path) -> None:
+        """For volumes imported with only a .mokuro. Needs no OCR packages."""
+        if not library.mokuro_path(folder).exists():
+            raise FileNotFoundError(f"{library.html_path(folder).name} does not exist yet")
+        result = subprocess.run(
+            [sys.executable, "-m", "mokuro_backend.finish", "--html", str(folder)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if result.returncode != 0:
+            print(result.stderr, file=sys.stderr)
+            reason = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
+            raise RuntimeError(f"Could not create the page to read: {reason}")
+        self.channel.event("library.changed")
+
+    def open_in_reader(self, path: str) -> None:
+        webbrowser.open(self.reader.link(self.volume(path), self.manga_dir))
 
     def export_volume(self, path: str, savePath: str) -> None:
         library.export_zip(self.volume(path), Path(savePath))
@@ -188,7 +222,7 @@ class Manager:
             self.channel.send({"id": request_id, "error": str(e) or type(e).__name__})
 
     def serve(self) -> None:
-        for line in sys.stdin:
+        for line in self.commands:
             if line.strip():
                 self.requests.submit(self.handle, json.loads(line))
         self.installer.cancel()

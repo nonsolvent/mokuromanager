@@ -28,7 +28,7 @@
     <button class="btn primary all" disabled={!!working} onclick={() => app.installEverything()}>Set up everything for this PC</button>
   {/if}
   <ul>
-    {#each rows as { part, name, about: text } (part)}
+    {#each rows.filter((r) => r.part !== "colab" || app.colabSupported) as { part, name, about: text } (part)}
       {@const state = app.setup.parts[part]}
       <li>
         <div class="text">

@@ -34,6 +34,7 @@ FIELD = {"AXTextField", "AXTextArea"}
 
 app = App("mokuromanager")
 results: list[dict] = []
+timeline: list[dict] = []  # for making a video from the pictures
 steps: list[tuple] = []
 sample: dict = {}
 
@@ -49,8 +50,10 @@ def picture(caption: str = "") -> Path:
     result = results[-1]
     name = f"{len(results):02}-{len(result['pictures']) + 1}.png"
     time.sleep(0.6)
+    taken = time.time()
     subprocess.run(["screencapture", "-x", str(OUT / name)], check=True)
     result["pictures"].append((name, caption))
+    timeline.append({"file": name, "time": taken, "step": len(results), "title": result["title"], "caption": caption})
     return OUT / name
 
 
@@ -705,6 +708,7 @@ def recover() -> None:
 
 
 def write_report() -> None:
+    (OUT / "timeline.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=1), encoding="utf-8")
     failed = [r for r in results if r["problem"]]
     parts, section = [], None
     for number, r in enumerate(results, 1):

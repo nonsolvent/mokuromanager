@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:  # a new push stops the older run
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   ocr:
     runs-on: macos-15  # Apple Silicon
@@ -88,6 +91,8 @@ jobs:
     needs: app
     runs-on: macos-15
     timeout-minutes: 60
+    permissions:
+      contents: write  # for the pictures branch
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -109,3 +114,13 @@ jobs:
         with:
           name: walkthrough-pictures
           path: walkthrough/
+      - name: Put the pictures on their own branch
+        if: ${{ !cancelled() }}
+        run: |
+          cd walkthrough
+          git init -q -b macos-test-pictures
+          git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "Pictures from $GITHUB_SHA"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64)" push -q -f "https://github.com/$GITHUB_REPOSITORY" macos-test-pictures
+        env:
+          TOKEN: ${{ github.token }}

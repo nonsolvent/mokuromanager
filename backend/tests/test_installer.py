@@ -131,6 +131,17 @@ def test_cancel(setup):
     assert not part(setup, "colab")
 
 
+def test_unfinished_builds_are_not_continued(setup):
+    cache = setup.layout.data / "uv-cache"
+    for name in ("sdists-v9/unidic-lite/src/build/sys.dic", "builds-v0/x", "wheels-v5/torch"):
+        (cache / name).parent.mkdir(parents=True)
+        (cache / name).write_text("half")
+    setup.mode("offline")
+    with pytest.raises(RuntimeError):
+        setup.install("local")
+    assert [p.name for p in cache.iterdir()] == ["wheels-v5"]  # finished downloads are kept for the next try
+
+
 def test_new_package_list_is_offered_as_an_update(setup):
     setup.install("colab")
     assert not setup.status()["parts"]["colab"]["outdated"]

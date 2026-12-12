@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import uuid
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .layout import MACOS
 from .library import COVER_EXTS
 
 IMPORTS_SUBDIR = "imports"
@@ -75,6 +77,20 @@ def extract_zip(zip_list, temp_dir, errors):
             errors.append(f"Could not extract {file.name}: {e}")
 
 
+def unpack_with_macos(file, rar, extract_path):
+    """macOS's own tool often can't give single files out of a RAR, which is how rarfile asks for them."""
+    shutil.rmtree(extract_path)
+    extract_path.mkdir()
+    result = subprocess.run(["/usr/bin/bsdtar", "-xf", file, "-C", extract_path], stdin=subprocess.DEVNULL, capture_output=True)
+    wanted = {i.filename: i.file_size for i in rar.infolist() if i.is_file()}
+    complete = all((extract_path / n).is_file() and (extract_path / n).stat().st_size == size for n, size in wanted.items())
+    if result.returncode != 0 or not complete:
+        shutil.rmtree(extract_path)  # half a volume would look like a whole one
+        raise ValueError(
+            "macOS can't read this kind of RAR by itself. Install unar from Homebrew, or unpack the file yourself and import the folder"
+        )
+
+
 def extract_rar(rar_list, temp_dir, errors):
     if not rar_list:
         return
@@ -87,12 +103,22 @@ def extract_rar(rar_list, temp_dir, errors):
             if folder not in os.environ["PATH"]:
                 os.environ["PATH"] += os.pathsep + folder
         rarfile.BSDTAR_TOOL = "tar"  # comes with Windows; only used without the others
+    if MACOS:
+        # Apps don't get the PATH of the terminal, which has Homebrew's folders.
+        for folder in ("/opt/homebrew/bin", "/usr/local/bin"):
+            if folder not in os.environ["PATH"].split(os.pathsep):
+                os.environ["PATH"] += os.pathsep + folder
     for file in rar_list:
         extract_path = temp_dir / file.stem
         try:
             with rarfile.RarFile(file, "r") as rar_ref:
                 extract_path.mkdir(exist_ok=True)
-                rar_ref.extractall(extract_path)
+                try:
+                    rar_ref.extractall(extract_path)
+                except rarfile.BadRarFile:
+                    if not MACOS:
+                        raise
+                    unpack_with_macos(file, rar_ref, extract_path)
         except rarfile.RarCannotExec:
             errors.append(f"Could not extract {file.name}: RAR files need unrar, unar or 7zip installed on this computer")
         except Exception as e:

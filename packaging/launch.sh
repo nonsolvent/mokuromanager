@@ -39,7 +39,7 @@ mkdir -p "$DATA/envs" && cd "$DATA" || exit 1
 wanted=$(cksum < "$PINS")
 if [ "$(cat "$BASE/.installed" 2>/dev/null)" != "$wanted" ]; then
     say "Installing Python"
-    rm -rf "$NEW"
+    rm -rf "$NEW" "$DATA"/uv-cache/sdists-* "$DATA"/uv-cache/builds-*  # unfinished builds would be continued
     uv_step venv --relocatable --managed-python --python 3.11 "$NEW"
     say "Installing the basic packages"
     uv_step pip install --python "$NEW/bin/python" --no-deps -r "$PINS"

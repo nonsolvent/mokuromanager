@@ -2,6 +2,8 @@
 import zipfile
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import pytest
 
 from mokuro_backend import file_import, library
@@ -214,3 +216,33 @@ def test_finished_zip_is_recognised_in_any_layout(tmp_path, archive, members, vo
 def test_html_for_another_folder_name_is_left_out(tmp_path):
     do_import([make_zip(tmp_path / "in/renamed.zip", {"1.png": "x", "V1.mokuro": "{}", "V1.html": "x"})], tmp_path)
     assert tree(tmp_path / "manga") == {"renamed/1.png", "renamed.mokuro"}
+
+
+@pytest.mark.parametrize("macos_can_read_it", [True, False])
+def test_rar_on_a_mac_without_other_tools(tmp_path, monkeypatch, macos_can_read_it):
+    import rarfile
+
+    class FakeRar:
+        def __init__(self, *args): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def infolist(self): return [SimpleNamespace(filename=n, file_size=4, is_file=lambda: True) for n in ("1.png", "2.png")]
+
+        def extractall(self, path):
+            (path / "1.png").write_bytes(b"pa")
+            raise rarfile.BadRarFile("Failed the read enough data")
+
+    def bsdtar(command, **options):
+        for name in ("1.png", "2.png") if macos_can_read_it else ("1.png",):
+            (command[-1] / name).write_bytes(b"page")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(rarfile, "RarFile", FakeRar)
+    monkeypatch.setattr(file_import, "MACOS", True)
+    monkeypatch.setattr(file_import.subprocess, "run", bsdtar)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    _, errors = do_import([write(tmp_path / "in/R.rar")], tmp_path)
+    if macos_can_read_it:
+        assert tree(tmp_path / "manga") == {"R/1.png", "R/2.png"} and not errors
+    else:
+        assert not tree(tmp_path / "manga") and "Install unar" in errors[0]

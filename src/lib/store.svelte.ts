@@ -422,8 +422,8 @@ class AppState {
 
   async openInReader(volume: Volume) {
     try {
-      await call("volume.openInReader", { path: volume.path });
-      this.notify("info", "Confirm the import in your browser, and allow access to this device if it asks. Keep this app open until it finishes.");
+      const other = (await call("volume.openInReader", { path: volume.path }))?.insteadOfSafari;
+      this.notify("info", (other ? `Opened in ${other}, because Safari can't do this. ` : "") + "Confirm the import in your browser, and allow access to this device if it asks. Keep this app open until it finishes.");
     } catch (e) {
       this.notify("error", (e as Error).message);
     }

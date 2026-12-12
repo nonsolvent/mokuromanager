@@ -46,15 +46,20 @@ def step(section: str, title: str, expect: str):
     return add
 
 
-def picture(caption: str = "") -> Path:
+def picture(caption: str = "", wait: float = 0.6, **place) -> Path:
     result = results[-1]
     name = f"{len(results):02}-{len(result['pictures']) + 1}.png"
-    time.sleep(0.6)
+    time.sleep(wait)
     taken = time.time()
     subprocess.run(["screencapture", "-x", str(OUT / name)], check=True)
     result["pictures"].append((name, caption))
-    timeline.append({"file": name, "time": taken, "step": len(results), "title": result["title"], "caption": caption})
+    timeline.append({"file": name, "time": taken, "step": len(results), "title": result["title"], "caption": caption, **place})
     return OUT / name
+
+
+def picture_of_click(what: str, start, end) -> None:
+    """The picture stays as it is. make_slideshow.py draws the red circle."""
+    picture(what, wait=0, click=start, drag_end=end, screen=driver.screen_size())
 
 
 def check(condition, problem: str) -> None:
@@ -236,7 +241,7 @@ def _():
     item = finder.find("Sample Series", roles={"AXImage", "AXTextField", "AXStaticText", "AXCell", "AXRow", "AXGroup"})
     target = (320, 300)
     try:
-        drag_to(item.center, target)
+        drag_to(item.center, target, "Sample Series into the app")
         picture("Still holding the folder over the app")
     finally:
         drop(target)
@@ -353,41 +358,30 @@ def _():
     check(any("Finished Book" in t for t in titles), f"The browser window shows something else: {titles}")
 
 
-@step("Volumes", "Open in Mokuro Reader", "reader.mokuro.app asks to import Finished Book in Safari, then has it in its catalog. Then the same in Chrome. This is a live website and may look different.")
+@step("Volumes", "Open in Mokuro Reader", "Chrome opens instead of Safari, which can't do this. reader.mokuro.app asks to import Finished Book, then has it in its catalog. This is a live website and may look different.")
 def _():
+    first_run = HOME / "Library/Application Support/Google/Chrome/First Run"  # no welcome page
+    first_run.parent.mkdir(parents=True, exist_ok=True)
+    first_run.touch()
     menu("Finished Book", "Open in Mokuro Reader")
     used = browser(12)
-    link = next((str(u.absoluteString()) for n in used.nodes() if n.role == "AXWebArea" and (u := driver.attribute(n.element, "AXURL"))), "")
-    imported = import_in_reader(used)
-    close_browsers()
-    shutil.copy2(DATA / "manager.log", OUT / "manager-after-safari.log")
-    if Path("/Applications/Google Chrome.app").exists() and "cbz=" in link:
-        subprocess.run(["open", "-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", link], check=True)
-        chrome = browser(12)
-        driver.AXUIElementSetAttributeValue(chrome.root(), "AXManualAccessibility", True)
-        time.sleep(2)
-        in_chrome = import_in_reader(chrome)
-        close_browsers()
-        shutil.copy2(DATA / "manager.log", OUT / "manager-after-chrome.log")
-    else:
-        in_chrome = None
-    check(imported, f"The import didn't work in {used.process}. In Chrome it {'worked' if in_chrome else 'was not tried' if in_chrome is None else 'did not work either'}")
-
-
-def import_in_reader(used: App) -> bool:
+    check(used.process != "Safari", "Safari was opened")
+    driver.AXUIElementSetAttributeValue(used.root(), "AXManualAccessibility", True)
+    time.sleep(2)
     picture(f"The website in {used.process}")
     used.click("Import")
     time.sleep(1)
-    picture(f"{used.process}, 1 second after Import")
+    picture("1 second after Import")
     try:
-        used.click("Allow", seconds=2)
-        picture("The browser asked for access to this computer. The script allowed it")
+        used.click("Allow", seconds=4)
     except NotFound:
-        pass
+        pass  # this version of the browser doesn't ask
     time.sleep(10)
-    picture(f"{used.process}, 10 seconds later")
+    picture("10 seconds later")
     text = " ".join(t for n in used.nodes() for t in n.names)
-    return "Finished" in text and "catalog is currently empty" not in text
+    shutil.copy2(DATA / "manager.log", OUT / "manager-after-reader.log")
+    close_browsers()
+    check("Finished" in text and "catalog is currently empty" not in text, "The volume didn't arrive. See the pictures")
 
 
 @step("Volumes", "Export ZIP", "The Mac save window, then a message that Finished Book was exported.")
@@ -547,7 +541,7 @@ def _():
         close_browsers()
         app.activate()
         field = next(n for n in app.nodes() if n.role in FIELD)
-        driver.click(*field.center)
+        driver.click(*field.center, "the code field")
         write(code)
         app.click("Connect")
         app.wait_for(text)
@@ -641,11 +635,11 @@ def _():
         check(not MANGA.exists(), "The app made an empty library instead of reporting it")
     finally:
         hidden.rename(MANGA)
-    width, height = driver.screen_size()
-    driver.click(width - 6, height / 2)  # the desktop, then back to the app
-    time.sleep(1)
-    picture("The folder is back, and the desktop is in front")
-    driver.click(20 + WINDOW[0] / 2, 54)
+    subprocess.run(["open", str(FILES)], check=True)
+    time.sleep(2)
+    App("Finder").place(WINDOW[0] - 160, 300, 400, 300)  # leaves the app's title bar free
+    picture("The folder is back, and Finder is in front")
+    driver.click(20 + WINDOW[0] / 2, 54, "the app's title bar")
     app.find("Long Volume", seconds=10)
 
 
@@ -695,7 +689,7 @@ def _():
     close = driver.attribute(app.windows()[0], "AXCloseButton")
     x, y, w, h = driver.read(close).frame
     app.activate()
-    driver.click(x + w / 2, y + h / 2)
+    driver.click(x + w / 2, y + h / 2, "the red button")
     until(lambda: not running() and not pids(MANAGER), 20, "The app kept running after its window was closed")
 
 
@@ -783,10 +777,12 @@ def main() -> None:
         results.append({"section": section, "title": title, "expect": expect, "pictures": [], "problem": ""})
         print(f"{len(results):2}. {title}", flush=True)
         started = time.time()
+        driver.before_click = picture_of_click
         try:
             action()
             picture("At the end of the step")
         except Exception as e:
+            driver.before_click = None
             where = traceback.extract_tb(e.__traceback__)
             line = next((f.lineno for f in reversed(where) if f.filename == __file__ and f.name == "_"), 0)
             results[-1]["problem"] = f"{type(e).__name__}: {e} (line {line})"

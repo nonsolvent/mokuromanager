@@ -25,7 +25,7 @@ from .installer import Installer
 from .layout import WINDOWS, Layout
 from .ocr_service import OcrService
 from .protocol import Channel, claim_stdin
-from .reader import ReaderServer
+from .reader import ReaderServer, open_link
 
 
 def open_page(html: Path) -> None:
@@ -184,8 +184,8 @@ class Manager:
             raise RuntimeError(f"Could not create the page to read: {reason}")
         self.channel.event("library.changed")
 
-    def open_in_reader(self, path: str) -> None:
-        webbrowser.open(self.reader.link(self.volume(path), self.manga_dir))
+    def open_in_reader(self, path: str) -> dict:
+        return {"insteadOfSafari": open_link(self.reader.link(self.volume(path), self.manga_dir))}
 
     def export_volume(self, path: str, savePath: str) -> None:
         library.export_zip(self.volume(path), Path(savePath))

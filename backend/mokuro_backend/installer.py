@@ -26,16 +26,18 @@ PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
 PYTORCH_CUDA = "https://download.pytorch.org/whl/cu128"
 MIN_NVIDIA_DRIVER = 525  # the oldest that runs CUDA 12
 
+CHECK_DICTIONARY = "import fugashi; fugashi.Tagger()"  # manga-ocr needs it, and only opens it when OCR starts
+
 # Per variant: environment folder, Python, [(requirements, extra uv arguments)], check, GB free needed.
 VARIANTS = {
     "cpu": (
         "local", "3.11",
         [("cpu-torch", ["--index-url", PYTORCH_CPU]), ("cpu", [])],
-        "import torch, torchvision, cv2, mokuro", 5,
+        f"import torch, torchvision, cv2, mokuro; {CHECK_DICTIONARY}", 5,
     ),
     "cuda": (
         "local", "3.11", [("cuda", [])],
-        "import torch, torchvision, cv2, mokuro; torch.zeros(1).cuda()", 18,
+        f"import torch, torchvision, cv2, mokuro; {CHECK_DICTIONARY}; torch.zeros(1).cuda()", 18,
     ),
     "colab": ("colab", "3.12", [("colab-cli", [])], "import colab_cli.cli", 1),
 }
@@ -288,6 +290,10 @@ class Installer:
         if free < gigabytes:
             raise RuntimeError(f"This needs about {gigabytes} GB of free space while installing, and {free:.1f} GB is left")
 
+        # What an interrupted build left behind. uv would go on from there and install cut-off files as if they were fine.
+        for pattern in ("sdists-*", "builds-*"):
+            for folder in (self.layout.data / "uv-cache").glob(pattern):
+                shutil.rmtree(folder, ignore_errors=True)
         staging = self.envs / f".new-{env}"
         shutil.rmtree(staging, ignore_errors=True)
         uv = self.layout.uv

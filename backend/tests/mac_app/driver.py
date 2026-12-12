@@ -17,6 +17,9 @@ CLICKABLE = {
 }
 
 
+before_click = None  # called with a description, the place and, for a drag, its end
+
+
 class NotFound(Exception):
     pass
 
@@ -127,7 +130,7 @@ class App:
         AXUIElementPerformAction(node.element, "AXScrollToVisible")
         time.sleep(0.2)
         node = self.find(name, near, roles, seconds)  # it may have moved
-        click(*node.center)
+        click(*node.center, name)
         time.sleep(0.5)
 
     def wait_for(self, text: str, seconds: float = 15) -> None:
@@ -193,7 +196,9 @@ def _mouse(kind, x: float, y: float) -> None:
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
 
-def click(x: float, y: float) -> None:
+def click(x: float, y: float, what: str) -> None:
+    if before_click:
+        before_click(f"Click {what}", (x, y), None)
     _mouse(Quartz.kCGEventMouseMoved, x, y)
     time.sleep(0.15)
     _mouse(Quartz.kCGEventLeftMouseDown, x, y)
@@ -201,8 +206,10 @@ def click(x: float, y: float) -> None:
     _mouse(Quartz.kCGEventLeftMouseUp, x, y)
 
 
-def drag_to(start: tuple[float, float], end: tuple[float, float]) -> None:
+def drag_to(start: tuple[float, float], end: tuple[float, float], what: str) -> None:
     """Holds the button down at the end. Call drop() to let go."""
+    if before_click:
+        before_click(f"Drag {what}", start, end)
     _mouse(Quartz.kCGEventMouseMoved, *start)
     time.sleep(0.3)
     _mouse(Quartz.kCGEventLeftMouseDown, *start)

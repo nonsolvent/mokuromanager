@@ -7,19 +7,49 @@ The reader imports from a link: `#/upload?cbz=<url>` makes it fetch that .cbz, a
 from __future__ import annotations
 
 import json
+import os
+import plistlib
 import shutil
+import subprocess
 import tempfile
 import threading
 import uuid
+import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import quote, urlencode, urlsplit
 
+from .layout import MACOS
 from .library import PAGE_EXTS, mokuro_path
 
 READER = "https://reader.mokuro.app"
+NOT_SAFARI = ("Google Chrome", "Firefox", "Microsoft Edge", "Brave Browser")
+
+
+def safari_is_default() -> bool:
+    settings = Path.home() / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    try:
+        handlers = plistlib.loads(settings.read_bytes()).get("LSHandlers", [])
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        handlers = []
+    chosen = [h.get("LSHandlerRoleAll", "") for h in handlers if h.get("LSHandlerURLScheme") == "https"]
+    return not chosen or chosen[0].lower() == "com.apple.safari"
+
+
+def open_link(link: str) -> str | None:
+    """Opens the link. Safari never lets a website load something from this computer, so on a Mac that
+    uses it, another browser is opened. Returns its name."""
+    if not MACOS or os.environ.get("BROWSER") or not safari_is_default():
+        webbrowser.open(link)
+        return None
+    for name in NOT_SAFARI:
+        if subprocess.run(["/usr/bin/open", "-a", name, link], stdin=subprocess.DEVNULL, capture_output=True).returncode == 0:
+            return name
+    raise RuntimeError(
+        "Safari can't import volumes from this app. Install Chrome or Firefox, or use Export ZIP and upload the file at reader.mokuro.app"
+    )
 
 
 def write_cbz(folder: Path, out: BinaryIO) -> None:

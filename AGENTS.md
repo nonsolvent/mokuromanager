@@ -41,7 +41,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 ## AppImage
 - Build: `packaging/build.sh` → `release/`. Docker on Ubuntu 22.04 for old glibc. WebKitGTK is not bundled (owner's choice); `AppRun` checks for it and shows the install command.
 - `layout.py` has the two modes: `--root` (project folder, as always) and installed (`managed`). `MOKUROMANAGER_LAUNCHER`, set by `AppRun`, makes the shell start `launch.sh`, which installs the `base` env and then execs the manager.
-- Envs in `~/.local/share/mokuromanager/envs`: `base` (manager, `finish.py`; no torch), `local` (CPU or CUDA torch), `colab`. Built in `.new-*`, checked, then renamed. `.installed` holds a hash of the package lists; a mismatch offers Update.
+- Envs in `~/.local/share/mokuromanager/envs`: `base` (manager, `finish.py`; no torch), `local` (CPU or CUDA torch), `colab`. Built in `.new-*`, checked, then renamed. Cancelling has to stop uv's build processes too, and unfinished builds are deleted from its cache: uv would continue them and install cut-off files. `.installed` holds a hash of the package lists; a mismatch offers Update.
 - `backend/requirements/*.txt` mirror `mokurovenv` (opencv is the headless build). Regenerate after changing it; `test_installer.py` checks. Colab uses `cuda.txt`.
 - `finish.py` writes `.mokuro`/`.html` after Colab with mokuro's code but stubbed torch modules. Output tested identical.
 - Library path is in the config from first launch on. A missing library is reported, never recreated.
@@ -70,6 +70,9 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - OCR uses the CPU. manga-ocr would pick the Mac GPU by itself, and mokuro users reported crashes; `MOKUROMANAGER_MPS=1` turns it on for testing.
 - `backend/tests/ocr_sample`: generated pages with mokuro's own output from Linux. The Mac job installs local processing with the app's code and compares.
 - `icon.icns` is the logo on a white rounded square.
+- `backend/tests/mac_app/walkthrough.py` uses every feature of the installed app on GitHub's Mac, with pictures. They go to the branch `macos-test-pictures`. `make_slideshow.py` numbers them and marks the clicks. Colab after the sign-in page is `fake_colab.py`.
+- RAR without other tools uses macOS's `bsdtar`, which can't read every RAR (`unpack_with_macos`).
+- Safari blocks the Mokuro Reader import before it reaches our server, so another browser is opened (`open_link`).
 - Tested on GitHub's virtual M1: setup, OCR output identical to Linux on CPU and GPU. Untested: everything that needs a person at a Mac (drag and drop, Read, Colab sign-in, first-launch warning), RAR.
 
 ## Colab (`Processing: Local | Colab`)

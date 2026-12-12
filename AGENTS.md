@@ -74,7 +74,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - RAR without other tools uses macOS's `bsdtar`, which can't read every RAR (`unpack_with_macos`).
 - Safari blocks the Mokuro Reader import before it reaches our server. If it is the default browser, the app says so and opens nothing (`open_link`). Never open another browser than the user's (owner's rule).
 - `backend/tests/mac_app/steps.txt` picks the walkthrough's steps. Only run what failed or whose code changed (owner's rule); everything before a release. `macos-ocr.yml` runs only when OCR or setup code changes.
-- Tested on GitHub's virtual M1: setup, OCR output identical to Linux on CPU and GPU. Untested: everything that needs a person at a Mac (drag and drop, Read, Colab sign-in, first-launch warning), RAR.
+- Tested on GitHub's virtual M1 with the walkthrough: imports (also compressed RAR and dragging from Finder), Read in Safari, export, setup, cancel and retry, local OCR, quitting and resuming, the Colab tool's setup and Google's sign-in page, and the other Colab screens with a fake CLI. OCR output is identical to Linux on CPU and GPU. Untested: the first-launch warning, a real Colab sign-in and machine, the Mokuro Reader import (`TODO.md`), a real Mac's GPU.
 
 ## Colab (`Processing: Local | Colab`)
 - Status: the owner ran one volume on a real free T4 from the AppImage: it worked, with about 1.5 min for the package install. Keeping the machine for the session, the crash watcher and replacing a removed machine came later and are only tested with a fake CLI (`test_colab.py`). Don't run or upload anything to real Colab unasked.

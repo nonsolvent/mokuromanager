@@ -6,7 +6,7 @@
 - **Expected:** the message goes away and the volumes return.
 - **Actual:** the message stayed until the app was opened a second time. No files were affected.
 - **Where:** the window's `focus` handler in `start()` in `src/lib/store.svelte.ts` is what looks for the folder again.
-- **Not confirmed:** the test switched windows with a command, so the window may never have lost the focus.
+- **Not confirmed:** in every test so far, the script failed to bring the app back to the front, so its window never got the focus again. Try it by hand first.
 - **Idea:** also check every few seconds while the folder is missing.
 
 ## A message can cover an open menu

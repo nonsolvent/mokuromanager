@@ -2,4 +2,3 @@
 Read
 Open in Mokuro Reader
 Export ZIP
-The library folder is missing

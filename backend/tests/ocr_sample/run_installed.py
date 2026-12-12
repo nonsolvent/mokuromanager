@@ -60,6 +60,9 @@ def main() -> None:
         if job["state"] != "done":
             raise SystemExit(f"OCR {job['state']}: {job['error']}")
         note("notice", f"OCR took {time.time() - started:.0f} s, including loading the models")
+        send(3, "setup.install", part="colab")
+        wait(lambda m: m.get("id") == 3)
+        note("notice", "The Colab tool is installed and starts")
     except SystemExit as e:
         log = data / "ocr-worker.log"
         tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.exists() else ""

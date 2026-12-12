@@ -2,7 +2,7 @@
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 
-Run from source, or use the AppImage (Linux) or the installer (Windows) on releases.
+Run from source, or use the AppImage (Linux) or the installer (Windows) on releases. A version for Apple Silicon Macs is being tested.
 
 ![Empty library, ready to import](photos/photo1.png)
 
@@ -50,6 +50,12 @@ mokuro is powerful but command-line only. This keeps the same output and adds a 
 Run the setup file. It needs Windows 10 or 11 (64-bit) and no admin rights. Windows may warn about an unknown publisher, because the file isn't signed. WebView2 is installed if it's missing.
 
 Google Colab isn't available on Windows yet, so OCR runs on your CPU or NVIDIA GPU. To import `.rar` files, install 7-Zip or WinRAR.
+
+## macOS
+
+Needs an Apple Silicon Mac with macOS 13 or newer. Open the `.dmg` and drag the app to Applications. It isn't notarized by Apple, so the first launch is blocked: go to System Settings > Privacy & Security and choose Open Anyway.
+
+OCR runs on the CPU or on Google Colab. The library is `manga` in your home folder, everything else is in `~/Library/Application Support/mokuromanager`.
 
 ## How it fits together
 

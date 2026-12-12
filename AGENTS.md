@@ -59,6 +59,16 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Open local files with `open_page`: `webbrowser` with a `file://` link fails on Japanese names there and falls back to Internet Explorer.
 - Tested in a Windows 10 22H2 VM (`virsh -c qemu:///session`, `win10-mokuro`, snapshot `clean-windows`): install, update, import, Mokuro Reader link, CPU setup, OCR, Read. Untested: NVIDIA, RAR through Windows' `tar`, Windows 11.
 
+## macOS
+- Build: `packaging/build-macos.sh` → `release/mokuro-manager-arm64.dmg`. Needs a Mac, so `.github/workflows/macos.yml` runs it on pushes to `macos-test`, with screenshots and the DMG as artifacts. Ad-hoc signed, not notarized.
+- Apple Silicon only: PyTorch 2.10 has no Intel build. An Intel version could only offer Colab, with `cryptography` 48.x and macOS 14.
+- Like Windows: Python and the `base` packages are inside the app (`bundled_command` in `main.rs`), precompiled so that nothing is written into the app.
+- NVIDIA is hidden on every Mac: PyTorch has no CUDA build there. External NVIDIA GPUs only work through tinygrad.
+- OCR uses the CPU. manga-ocr would pick the Mac GPU by itself, and mokuro users reported crashes; `MOKUROMANAGER_MPS=1` turns it on for testing.
+- `backend/tests/ocr_sample`: generated pages with mokuro's own output from Linux. The Mac job installs local processing with the app's code and compares.
+- `icon.icns` is the logo on a white rounded square.
+- Tested on GitHub's virtual M1: setup, OCR output identical to Linux on CPU and GPU. Untested: everything that needs a person at a Mac (drag and drop, Read, Colab sign-in, first-launch warning), RAR.
+
 ## Colab (`Processing: Local | Colab`)
 - Status: the owner ran one volume on a real free T4 from the AppImage: it worked, with about 1.5 min for the package install. Keeping the machine for the session, the crash watcher and replacing a removed machine came later and are only tested with a fake CLI (`test_colab.py`). Don't run or upload anything to real Colab unasked.
 - Uses Google's `google-colab-cli` 0.8.1 as a subprocess. It needs Python 3.12, so it lives in `.mokuromanager/colab-venv`. Reinstall: `uv venv --python 3.12 .mokuromanager/colab-venv && uv pip install --python .mokuromanager/colab-venv/bin/python google-colab-cli==0.8.1`. `colab.py` matches its output text, so re-read its source before upgrading.

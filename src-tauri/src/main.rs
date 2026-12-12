@@ -27,17 +27,12 @@ fn project_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The Windows installer brings Python and the basic packages, so there is nothing to prepare.
-#[cfg(windows)]
-fn installed_command() -> Option<(Command, PathBuf)> {
-    let app = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let python = app.join("python").join("python.exe");
+/// The Windows and Mac apps bring Python and the basic packages, so there is nothing to prepare.
+#[cfg(any(windows, target_os = "macos"))]
+fn bundled_command(app: PathBuf, python: PathBuf, data: PathBuf, config: PathBuf, library: PathBuf) -> Option<(Command, PathBuf)> {
     if !python.exists() {
         return None;
     }
-    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("mokuromanager");
-    let config = PathBuf::from(std::env::var_os("APPDATA")?).join("mokuromanager");
-    let library = PathBuf::from(std::env::var_os("USERPROFILE")?).join("manga");
     let mut command = Command::new(python);
     command
         .args(["-m", "mokuro_backend.manager", "--data"])
@@ -47,7 +42,7 @@ fn installed_command() -> Option<(Command, PathBuf)> {
         .arg("--default-library")
         .arg(library)
         .arg("--uv")
-        .arg(app.join("uv.exe"))
+        .arg(app.join(if cfg!(windows) { "uv.exe" } else { "uv" }))
         .env_remove("PYTHONHOME")
         .env("PYTHONPATH", app.join("backend"))
         .env("PYTHONUNBUFFERED", "1")
@@ -59,8 +54,28 @@ fn installed_command() -> Option<(Command, PathBuf)> {
     Some((command, data))
 }
 
+#[cfg(windows)]
+fn installed_command() -> Option<(Command, PathBuf)> {
+    let app = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let python = app.join("python").join("python.exe");
+    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("mokuromanager");
+    let config = PathBuf::from(std::env::var_os("APPDATA")?).join("mokuromanager");
+    let library = PathBuf::from(std::env::var_os("USERPROFILE")?).join("manga");
+    bundled_command(app, python, data, config, library)
+}
+
+#[cfg(target_os = "macos")]
+fn installed_command() -> Option<(Command, PathBuf)> {
+    // <name>.app/Contents/MacOS/<program>
+    let app = std::env::current_exe().ok()?.parent()?.parent()?.join("Resources");
+    let python = app.join("python/bin/python3.11");
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let data = home.join("Library/Application Support/mokuromanager");
+    bundled_command(app, python, data.clone(), data, home.join("manga"))
+}
+
 /// The AppImage's own start script, which also installs Python when needed.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn installed_command() -> Option<(Command, PathBuf)> {
     let launcher = std::env::var_os("MOKUROMANAGER_LAUNCHER")?;
     let data = PathBuf::from(std::env::var_os("MOKUROMANAGER_DATA")?);

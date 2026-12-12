@@ -74,6 +74,7 @@ def setup(tmp_path, monkeypatch):
     layout.data.mkdir()
     ocr = SimpleNamespace(local_in_use=lambda: False, colab_in_use=lambda: False, stop_idle_worker=lambda: None, release_colab=lambda: None)
     monkeypatch.setattr(models, "models_ready", lambda: True)
+    monkeypatch.setattr(installer_module, "MACOS", False)
     monkeypatch.setattr(installer_module.shutil, "disk_usage", lambda p: SimpleNamespace(free=100e9))
     result = Installer(layout, lambda event, /, **data: None, ocr, SimpleNamespace(email=None))
     result.mode = (tmp_path / "mode").write_text
@@ -170,6 +171,11 @@ def test_windows_lists_match_the_others():
     cuda = pins("cuda")
     assert pins("cuda-torch-windows") == {k: cuda[k] + "+cu128" for k in ("torch", "torchvision")}
     assert not set(pins("windows")) & set(cuda)
+
+
+def test_macs_are_not_offered_nvidia(setup, monkeypatch):
+    monkeypatch.setattr(installer_module, "MACOS", True)
+    assert set(setup.status()["parts"]) == {"local", "colab"}
 
 
 def test_mac_list_matches_the_others():

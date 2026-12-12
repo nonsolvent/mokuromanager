@@ -146,6 +146,8 @@ class Installer:
         }
         if COLAB_SUPPORTED:
             parts["colab"] = {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")}
+        if MACOS:
+            del parts["nvidia"]  # PyTorch has no CUDA build for Macs, not even for external GPUs
         return {"managed": True, "working": self.working, "parts": parts}
 
     def check_ready(self, target: str) -> None:

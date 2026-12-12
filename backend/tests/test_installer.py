@@ -21,7 +21,7 @@ echo "$@" >> {root}/calls
 mode=$(cat {root}/mode 2>/dev/null)
 case "$1" in
   venv) for d; do :; done; mkdir -p "$d/bin"; printf '#!/bin/sh\\n[ "$(cat {root}/mode)" != broken ]\\n' > "$d/bin/python"; chmod +x "$d/bin/python";;
-  pip) echo "Downloading torch (181MiB)"; [ "$mode" = slow ] && exec sleep 30; [ "$mode" != offline ];;
+  pip) echo "Downloading torch (181MiB)"; [ "$mode" = slow ] && {{ sleep 30 & echo $! > {root}/helper; wait; }}; [ "$mode" != offline ];;
 esac
 """
 
@@ -117,13 +117,17 @@ def test_cancel(setup):
     results = []
     thread = threading.Thread(target=lambda: results.append(setup.install("colab")))
     thread.start()
-    while not (setup.process and "pip" in setup.calls()):
+    helper = setup.layout.uv.with_name("helper")
+    while not (setup.process and helper.exists() and helper.read_text().strip()):
         time.sleep(0.02)
     with pytest.raises(ValueError, match="still running"):
         setup.install("local")
     setup.cancel()
     thread.join(10)
     assert results == [{"cancelled": True}]
+    # What uv had started is gone too. Otherwise it breaks the next attempt.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", helper.read_text().strip()], capture_output=True, text=True).stdout
+    assert not state.strip() or state.startswith("Z")
     assert not part(setup, "colab")
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -74,6 +75,21 @@ def move_folder(source: Path, target: Path) -> None:
             if not WINDOWS or not attempts_left:
                 raise
             time.sleep(0.5)
+
+
+def kill_with_helpers(process: subprocess.Popen) -> None:
+    """uv builds some packages in processes of its own. Left running, they break the next attempt."""
+    if WINDOWS:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # macOS says the latter about a group that just ended
+            pass
+    process.kill()
 
 
 def folder_megabytes(folder: Path) -> int:
@@ -208,7 +224,7 @@ class Installer:
         with self.lock:
             self.cancelled = True
             if self.process:
-                self.process.kill()
+                kill_with_helpers(self.process)
 
     # Internals
 
@@ -230,6 +246,7 @@ class Installer:
             process = self.process = subprocess.Popen(
                 [str(c) for c in command], env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                start_new_session=True,  # its own group, see kill_with_helpers
             )
         last = ""
         finished = threading.Event()

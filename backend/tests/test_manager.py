@@ -74,6 +74,13 @@ def test_import_flow_with_overwrite_conflict(client, tmp_path):
     assert not list((tmp_path / "temp/imports").iterdir())
 
 
+def test_an_import_problem_is_reported_once(client, tmp_path):
+    (tmp_path / "bad.zip").write_bytes(b"x")
+    prepared = client.call("import.prepare", paths=[str(tmp_path / "bad.zip")])["result"]
+    applied = client.call("import.apply", importId=prepared["importId"])["result"]
+    assert len(prepared["errors"]) == 1 and applied["errors"] == []
+
+
 def test_errors_come_back_as_responses(client, tmp_path):
     assert "Not a library volume" in client.call("volume.read", path=str(tmp_path))["error"]
     assert "error" in client.call("no.such.method")

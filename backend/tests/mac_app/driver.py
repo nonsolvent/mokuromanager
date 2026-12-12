@@ -174,6 +174,19 @@ def screen_size() -> tuple[float, float]:
     return bounds.size.width, bounds.size.height
 
 
+def use_bigger_screen() -> tuple[float, float]:
+    """GitHub's virtual screen starts at 1024 x 768, smaller than the app's normal window."""
+    display = Quartz.CGMainDisplayID()
+    modes = Quartz.CGDisplayCopyAllDisplayModes(display, None) or []
+    sizes = {(Quartz.CGDisplayModeGetWidth(m), Quartz.CGDisplayModeGetHeight(m)): m for m in modes}
+    print("Screen sizes on offer:", sorted(sizes))
+    fitting = [s for s in sizes if 1280 <= s[0] <= 1920 and 900 <= s[1] <= 1200]
+    if fitting:
+        Quartz.CGDisplaySetDisplayMode(display, sizes[max(fitting)], None)
+        time.sleep(3)
+    return screen_size()
+
+
 def _mouse(kind, x: float, y: float) -> None:
     event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), Quartz.kCGMouseButtonLeft)
     Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)

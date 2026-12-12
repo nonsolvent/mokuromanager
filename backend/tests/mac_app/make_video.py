@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(dir=output.parent) as temp:
     for number, entry in enumerate(timeline):
         image = Image.open(folder / entry["file"]).convert("RGB")
         width, height = image.size
-        side = height // 9
+        side = height // 12
         edge = side // 8
         # The bottom right corner: the app is at the top left and the Dock in the middle.
         box = (width - side - edge, height - side - edge, width - edge, height - edge)

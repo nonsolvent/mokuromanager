@@ -104,7 +104,9 @@ jobs:
           curl -fsSL https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-apple-darwin.tar.gz | tar -xz --strip-components 1 -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/uv" venv --managed-python --python 3.11 "$RUNNER_TEMP/ui"
           "$RUNNER_TEMP/uv" pip install --python "$RUNNER_TEMP/ui/bin/python" pillow==12.1.0 pyobjc-framework-Quartz==13.1 pyobjc-framework-ApplicationServices==13.1
-          brew install --cask rar || echo "No rar program, using an uncompressed RAR"
+          # Only to make a sample. Homebrew no longer has it.
+          curl -fsSL https://www.rarlab.com/rar/rarmacos-arm-723.tar.gz | tar -xz -C "$RUNNER_TEMP" && cp "$RUNNER_TEMP/rar/rar" "$RUNNER_TEMP/ui/bin/" || echo "No rar program, using an uncompressed RAR"
+          export PATH="$RUNNER_TEMP/ui/bin:$PATH"
           hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" built/release/mokuro-manager-arm64.dmg
           cp -R "$RUNNER_TEMP/dmg/mokuro manager.app" /Applications/
           hdiutil detach "$RUNNER_TEMP/dmg"

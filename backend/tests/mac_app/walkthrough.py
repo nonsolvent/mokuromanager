@@ -115,7 +115,7 @@ def choose(path: Path, select_all: bool = False, caption: str = "The Mac file wi
     time.sleep(1)
     key("g", "command", "shift")
     time.sleep(1)
-    write(str(path))
+    write(str(sorted(path.iterdir())[0] if select_all else path))
     time.sleep(1)
     key("return")
     time.sleep(1.5)
@@ -175,7 +175,8 @@ def _():
     app.wait_for("Choose how to run OCR")
     image = Image.open(picture()).convert("RGB")
     image.thumbnail((1000, 1000))
-    red = sum(abs(r - 200) < 45 and abs(g - 64) < 45 and abs(b - 44) < 45 for r, g, b in image.getdata())
+    data = image.tobytes()
+    red = sum(abs(r - 200) < 45 and abs(g - 64) < 45 and abs(b - 44) < 45 for r, g, b in zip(data[::3], data[1::3], data[2::3]))
     check(red > 20, "The picture doesn't show the app. macOS may be blocking screenshots")
     check("NVIDIA support" not in app.text(), "NVIDIA is offered on a Mac")
     check(MANGA.is_dir(), "~/manga was not created")
@@ -284,6 +285,8 @@ def _():
     app.click("Process files")
     app.wait_for("Could not extract Broken.zip")
     picture("The error message")
+    shown = sum(n.role == "AXStaticText" and "Could not extract Broken.zip" in " ".join(n.names) for n in app.nodes())
+    check(shown == 1, f"The message is shown {shown} times")
     while any("Dismiss" == t for n in app.nodes() for t in n.names):
         app.click("Dismiss")
 
@@ -350,23 +353,41 @@ def _():
     check(any("Finished Book" in t for t in titles), f"The browser window shows something else: {titles}")
 
 
-@step("Volumes", "Open in Mokuro Reader", "reader.mokuro.app asks to import Finished Book, then shows or imports it. This is a live website and may look different.")
+@step("Volumes", "Open in Mokuro Reader", "reader.mokuro.app asks to import Finished Book in Safari, then has it in its catalog. Then the same in Chrome. This is a live website and may look different.")
 def _():
     menu("Finished Book", "Open in Mokuro Reader")
     used = browser(12)
-    picture(f"The website in {used.process}")
-    for name in ("Yes", "Confirm", "Import", "Continue", "OK", "Yes, I'm sure"):
-        try:
-            used.click(name, seconds=1)
-            time.sleep(10)
-            picture(f"After clicking '{name}' on the website")
-            break
-        except NotFound:
-            pass
-    text = " ".join(t for n in used.nodes() for t in n.names)
+    link = next((str(u.absoluteString()) for n in used.nodes() if n.role == "AXWebArea" and (u := driver.attribute(n.element, "AXURL"))), "")
+    imported = import_in_reader(used)
     close_browsers()
-    picture("The app's own message")
-    check("Finished" in text, "The website doesn't mention the volume. See the pictures")
+    shutil.copy2(DATA / "manager.log", OUT / "manager-after-safari.log")
+    if Path("/Applications/Google Chrome.app").exists() and "cbz=" in link:
+        subprocess.run(["open", "-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", link], check=True)
+        chrome = browser(12)
+        driver.AXUIElementSetAttributeValue(chrome.root(), "AXManualAccessibility", True)
+        time.sleep(2)
+        in_chrome = import_in_reader(chrome)
+        close_browsers()
+        shutil.copy2(DATA / "manager.log", OUT / "manager-after-chrome.log")
+    else:
+        in_chrome = None
+    check(imported, f"The import didn't work in {used.process}. In Chrome it {'worked' if in_chrome else 'was not tried' if in_chrome is None else 'did not work either'}")
+
+
+def import_in_reader(used: App) -> bool:
+    picture(f"The website in {used.process}")
+    used.click("Import")
+    time.sleep(1)
+    picture(f"{used.process}, 1 second after Import")
+    try:
+        used.click("Allow", seconds=2)
+        picture("The browser asked for access to this computer. The script allowed it")
+    except NotFound:
+        pass
+    time.sleep(10)
+    picture(f"{used.process}, 10 seconds later")
+    text = " ".join(t for n in used.nodes() for t in n.names)
+    return "Finished" in text and "catalog is currently empty" not in text
 
 
 @step("Volumes", "Export ZIP", "The Mac save window, then a message that Finished Book was exported.")
@@ -419,7 +440,11 @@ def _():
     app.click("Enable", near="Local processing")
     time.sleep(12)
     picture("Installing the packages")
-    until(lambda: "Downloading the OCR models" in app.text() or (DATA / "envs/local/.installed").exists(), 420, "The packages did not install")
+    def packages_ready() -> bool:
+        text = app.text()
+        check("Could not install" not in text, "The app says that it could not install the packages")
+        return "Downloading the OCR models" in text or (DATA / "envs/local/.installed").exists()
+    until(packages_ready, 420, "The packages did not install")
     picture("Later")
     setup_done("Local processing", 420)
     picture("Finished")
@@ -616,8 +641,11 @@ def _():
         check(not MANGA.exists(), "The app made an empty library instead of reporting it")
     finally:
         hidden.rename(MANGA)
-    App("Finder").activate()
-    app.activate()
+    width, height = driver.screen_size()
+    driver.click(width - 6, height / 2)  # the desktop, then back to the app
+    time.sleep(1)
+    picture("The folder is back, and the desktop is in front")
+    driver.click(20 + WINDOW[0] / 2, 54)
     app.find("Long Volume", seconds=10)
 
 
@@ -741,7 +769,7 @@ def main() -> None:
     if not driver.trusted():
         annotate("error", "macOS doesn't let this script control other apps (Accessibility permission)")
         sys.exit(1)
-    width, height = driver.screen_size()
+    width, height = driver.use_bigger_screen()
     WINDOW = (min(1120, width - 40), min(760, height - 120))
     if running():
         quit_app()

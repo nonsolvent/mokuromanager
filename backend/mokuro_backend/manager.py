@@ -152,7 +152,8 @@ class Manager:
                 if any(b.resolve() == target or target in b.resolve().parents for b in busy):
                     prepared.discard()
                     raise ValueError(f"{conflict['name']} is being processed. Wait for it to finish, then import again.")
-            errors = prepared.apply()
+            reported = len(prepared.errors)  # by import_prepare
+            errors = prepared.apply()[reported:]
         self.channel.event("library.changed")
         return {"errors": errors}
 

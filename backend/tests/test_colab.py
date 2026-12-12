@@ -64,6 +64,11 @@ elif command == "exec":
                 emit("page", page=Path(name).stem, text=json.dumps(dict(blocks=[], name=name)))
                 count += 1
         emit("done")
+    if mode == "slow-exit":
+        sys.stdout.flush()
+        os.close(1)
+        time.sleep(0.3)
+        os._exit(0)
 '''
 
 
@@ -122,7 +127,7 @@ def test_pages_land_in_mokuros_cache_and_finished_ones_are_not_uploaded(fake, vo
     assert states == ["starting", "installing", "uploading", "loading", "running"]
     assert pages == [(1, 4), (2, 4), (3, 4), (4, 4)]
     assert json.loads((cache / "1.json").read_text()) == {"blocks": ["kept"]}
-    assert sorted(str(p.relative_to(cache)) for p in cache.rglob("*") if p.is_file()) == [
+    assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*") if p.is_file()) == [
         "1.json", "10.json", "2.json", "extra/1.json",
     ]
     assert len(list((fake.fake / "remote").glob("mm_*_*.zip"))) == 3
@@ -140,6 +145,11 @@ def test_machine_is_reused_then_stopped(fake, volume, tmp_path):
     assert fake.calls().count("new") == 1
     assert fake.calls()[-1] == "stop"
     assert fake.session is None
+
+
+def test_a_command_that_exits_after_its_output_ends_is_not_a_failure(fake, volume):
+    (fake.fake / "mode").write_text("slow-exit")
+    assert process(fake, volume)[1][-1] == (4, 4)
 
 
 def test_machine_removed_by_google_is_replaced(fake, volume, tmp_path):

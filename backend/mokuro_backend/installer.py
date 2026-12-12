@@ -18,7 +18,7 @@ from typing import Callable
 
 from . import models
 from .colab import Colab
-from .layout import COLAB_SUPPORTED, REQUIREMENTS, WINDOWS, Layout, env_python
+from .layout import REQUIREMENTS, WINDOWS, Layout, env_python
 from .ocr_service import OcrService
 
 PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
@@ -45,9 +45,8 @@ if WINDOWS:
     VARIANTS["cuda"] = (
         *VARIANTS["cuda"][:2], [("cuda-torch-windows", ["--index-url", PYTORCH_CUDA]), *extras], *VARIANTS["cuda"][3:]
     )
-VARIANT_FOR = {"local": "cpu", "nvidia": "cuda"}
-if COLAB_SUPPORTED:
-    VARIANT_FOR["colab"] = "colab"
+    VARIANTS["colab"] = (*VARIANTS["colab"][:2], [("colab-cli-windows", [])], *VARIANTS["colab"][3:])
+VARIANT_FOR = {"local": "cpu", "nvidia": "cuda", "colab": "colab"}
 
 
 class Cancelled(Exception):
@@ -140,9 +139,8 @@ class Installer:
                 "installed": ready and is_cuda, "outdated": ready and is_cuda and not current,
                 "gpu": gpu, "problem": problem,
             },
+            "colab": {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")},
         }
-        if COLAB_SUPPORTED:
-            parts["colab"] = {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")}
         return {"managed": True, "working": self.working, "parts": parts}
 
     def check_ready(self, target: str) -> None:

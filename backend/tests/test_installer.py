@@ -170,3 +170,6 @@ def test_windows_lists_match_the_others():
     cuda = pins("cuda")
     assert pins("cuda-torch-windows") == {k: cuda[k] + "+cu128" for k in ("torch", "torchvision")}
     assert not set(pins("windows")) & set(cuda)
+    linux, windows = pins("colab-cli"), pins("colab-cli-windows")
+    assert set(linux) - set(windows) == {"jeepney", "secretstorage", "pexpect", "ptyprocess"}
+    assert windows.items() - linux.items() == {("colorama", "0.4.6"), ("pywin32-ctypes", "0.2.3")}

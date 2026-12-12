@@ -22,7 +22,7 @@ from pathlib import Path
 from . import file_import, library, models
 from .colab import Colab
 from .installer import Installer
-from .layout import COLAB_SUPPORTED, WINDOWS, Layout
+from .layout import WINDOWS, Layout
 from .ocr_service import OcrService
 from .protocol import Channel, claim_stdin
 from .reader import ReaderServer
@@ -119,7 +119,6 @@ class Manager:
     def system_info(self) -> dict:
         return {
             "managed": self.layout.managed,
-            "colabSupported": COLAB_SUPPORTED,
             "library": str(self.layout.library) if self.layout.library else None,
             "libraryFound": self.layout.library_found(),
             "device": self.ocr.device,

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,7 +24,7 @@ from typing import Callable
 
 from natsort import natsorted
 
-from .layout import REQUIREMENTS
+from .layout import REQUIREMENTS, WINDOWS, env_colab
 from .library import PAGE_EXTS
 
 GPU = "T4"  # the only GPU on the free tier
@@ -36,6 +37,23 @@ STUCK_SECONDS = 900
 COMMAND_SECONDS = 600
 REMOTE_FILES = ("colab_worker.py", "ocr_engine.py", "protocol.py")
 SIGN_IN_PROMPT = "To authorize colab-cli"
+
+# Waits for a process to end, if one is given, then stops a machine: <pid> <colab> <session>.
+STOP_SCRIPT = 'while [ -n "$1" ] && kill -0 "$1" 2>/dev/null; do sleep 1; done; exec "$2" stop -s "$3"'
+STOP_SCRIPT_WINDOWS = """
+import ctypes, subprocess, sys
+from ctypes import wintypes
+pid, cli, session = sys.argv[1:]
+if pid:
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = wintypes.HANDLE, wintypes.DWORD
+    SYNCHRONIZE, INFINITE = 0x00100000, 0xFFFFFFFF
+    process = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+    if process:
+        kernel32.WaitForSingleObject(process, INFINITE)
+subprocess.Popen([cli, "stop", "-s", session])
+"""
 
 SETUP_CODE = """
 import os, shutil, subprocess, sys, tempfile
@@ -181,7 +199,7 @@ class Colab:
         self.log_lines: deque[str] = deque(maxlen=300)
         self.last_output = 0.0
         self.state_dir = state_dir
-        self.cli = cli or state_dir / "colab-venv" / "bin" / "colab"
+        self.cli = cli or env_colab(state_dir / "colab-venv")
         # Holds the CLI's session tokens and history, apart from any personal use of it.
         self.home = state_dir / "colab-home"
         self.log_path = state_dir / "colab.log"
@@ -219,7 +237,8 @@ class Colab:
     def _env(self) -> dict[str, str]:
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        env.update(HOME=str(self.home), PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        env.update(PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        env["USERPROFILE" if WINDOWS else "HOME"] = str(self.home)
         return env
 
     def status(self) -> dict:
@@ -272,7 +291,10 @@ class Colab:
             login.wait()
             raise ColabError("Google didn't answer in time. Start again") from None
         if "Could not save the OAuth token" in output:
-            raise ColabError("The sign-in couldn't be saved because your system keyring is locked or missing")
+            raise ColabError(
+                "The sign-in couldn't be saved in Windows Credential Manager" if WINDOWS
+                else "The sign-in couldn't be saved because your system keyring is locked or missing"
+            )
         if login.returncode != 0:
             raise ColabError("Google didn't accept that code. Start again to get a new one")
         self._signed_in(output)
@@ -349,11 +371,14 @@ class Colab:
                         output += line
                         if code:
                             self.log(line)
+            except BaseException:
+                # Only here: a command that worked can still be exiting after its output ends, above all on Windows.
+                if code:
+                    process.kill()
+                raise
             finally:
                 if timer:
                     timer.cancel()
-                if process.poll() is None and code:
-                    process.kill()
                 process.wait()
                 with self.lock:
                     self.process = None
@@ -449,7 +474,10 @@ class Colab:
         for number, part in enumerate(parts):
             size = sum((folder / page).stat().st_size for _, page in part) / 1e6
             self.log(f"Uploading part {number + 1} of {len(parts)} ({len(part)} pages, {size:.1f} MB)")
-            with tempfile.TemporaryDirectory(prefix="upload-", dir=self.state_dir) as temp:
+            # Windows may still have the file open right after a cancel. The next start deletes leftovers.
+            with tempfile.TemporaryDirectory(
+                prefix="upload-", dir=self.state_dir, ignore_cleanup_errors=True
+            ) as temp:
                 archive = Path(temp) / "part.zip"
                 with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as zf:
                     for key, page in part:
@@ -520,11 +548,16 @@ class Colab:
 
     def _stop_detached(self, session: str, after_pid: int | None = None) -> None:
         """Stop a machine from a process that outlives the app."""
-        script = 'while [ -n "$1" ] && kill -0 "$1" 2>/dev/null; do sleep 1; done; exec "$2" stop -s "$3"'
+        if WINDOWS:
+            # Not the Colab tool's own Python: Windows couldn't update or remove that folder while it waits.
+            command = [sys.executable, "-c", STOP_SCRIPT_WINDOWS]
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW, "cwd": self.state_dir}
+        else:
+            command = ["/bin/sh", "-c", STOP_SCRIPT, "sh"]
+            options = {"start_new_session": True}
         subprocess.Popen(
-            ["/bin/sh", "-c", script, "sh", str(after_pid or ""), str(self.cli), session],
-            env=self._env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            [*command, str(after_pid or ""), str(self.cli), session], env=self._env(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options,
         )
 
     def shutdown(self) -> None:

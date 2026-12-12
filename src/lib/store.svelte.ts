@@ -61,7 +61,6 @@ class AppState {
   colabDialog = $state(false);
   // The installed app sets itself up. In a project folder all of this stays unused.
   managed = $state(false);
-  colabSupported = $state(true);
   library = $state<string | null>(null);
   libraryFound = $state(true);
   preparing = $state<string | null>(null);
@@ -154,7 +153,6 @@ class AppState {
   private async loadInfo() {
     const info = await call("system.info");
     this.managed = info.managed;
-    this.colabSupported = info.colabSupported;
     this.library = info.library;
     this.libraryFound = info.libraryFound;
     this.modelsReady = info.modelsReady;
@@ -204,7 +202,7 @@ class AppState {
 
   async installEverything() {
     const { nvidia } = this.setup.parts;
-    if (await this.install(nvidia?.gpu && !nvidia.problem ? "nvidia" : "local") && this.colabSupported) await this.install("colab");
+    if (await this.install(nvidia?.gpu && !nvidia.problem ? "nvidia" : "local")) await this.install("colab");
   }
 
   async cancelSetup() {

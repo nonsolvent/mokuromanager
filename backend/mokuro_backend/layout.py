@@ -10,12 +10,14 @@ from pathlib import Path
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
-# Google's Colab tool only supports Linux and macOS.
-COLAB_SUPPORTED = not WINDOWS
 
 
 def env_python(env: Path) -> Path:
     return env / ("Scripts/python.exe" if WINDOWS else "bin/python")
+
+
+def env_colab(env: Path) -> Path:
+    return env / ("Scripts/colab.exe" if WINDOWS else "bin/colab")
 
 
 @dataclass
@@ -34,12 +36,12 @@ class Layout:
         data = root / ".mokuromanager"
         library = root / "manga"
         library.mkdir(exist_ok=True)
-        return cls(data, root, Path(sys.executable), data / "colab-venv/bin/colab", library)
+        return cls(data, root, Path(sys.executable), env_colab(data / "colab-venv"), library)
 
     @classmethod
     def installed(cls, data: Path, config: Path, default_library: Path, uv: Path) -> Layout:
         layout = cls(
-            data, data, env_python(data / "envs/local"), data / "envs/colab/bin/colab", None, True, config, uv
+            data, data, env_python(data / "envs/local"), env_colab(data / "envs/colab"), None, True, config, uv
         )
         try:
             layout.library = Path(json.loads(config.read_text(encoding="utf-8"))["library"])

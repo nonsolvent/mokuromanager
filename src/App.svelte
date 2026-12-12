@@ -80,7 +80,7 @@
             {/if}
           </div>
         </div>
-        {#if app.colabSupported}<ProcessingSwitch />{/if}
+        <ProcessingSwitch />
       </div>
       <div class="buttons" bind:offsetWidth={buttonsWidth}>
         <button class="btn" onclick={addFiles}><Icon name="file" />Pick files</button>

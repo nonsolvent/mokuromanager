@@ -49,7 +49,7 @@ mokuro is powerful but command-line only. This keeps the same output and adds a 
 
 Run the setup file. It needs Windows 10 or 11 (64-bit) and no admin rights. Windows may warn about an unknown publisher, because the file isn't signed. WebView2 is installed if it's missing.
 
-Google Colab isn't available on Windows yet, so OCR runs on your CPU or NVIDIA GPU. To import `.rar` files, install 7-Zip or WinRAR.
+To import `.rar` files, install 7-Zip or WinRAR.
 
 ## macOS
 

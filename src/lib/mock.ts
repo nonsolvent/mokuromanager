@@ -42,7 +42,7 @@ export function mockTransport(): Transport {
   let signedIn = scenario === "colab" || scenario?.startsWith("installed");
   if (scenario?.startsWith("installed")) ["local", "colab"].forEach((part) => parts.add(part));
   const methods: Record<string, (p: any) => unknown> = {
-    "system.info": () => ({ managed: !!scenario?.startsWith("install"), colabSupported: scenario !== "windows", library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
+    "system.info": () => ({ managed: !!scenario?.startsWith("install"), library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
     "library.list": () => (scenario?.endsWith("empty") ? [] : volumes),
     "library.thumbs": ({ covers }) => {
       covers.forEach((c: string) => {

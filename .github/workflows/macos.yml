@@ -1,0 +1,38 @@
+name: macOS backend
+on:
+  push:
+    branches: [macos-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ocr:
+    runs-on: macos-15  # Apple Silicon
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv and the basic packages
+        run: |
+          curl -fsSL -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-apple-darwin.tar.gz
+          mkdir -p "$RUNNER_TEMP/uv" && tar -xzf uv.tar.gz --strip-components 1 -C "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/uv" venv --managed-python --python 3.11 "$RUNNER_TEMP/base"
+          "$RUNNER_TEMP/uv/uv" pip install --python "$RUNNER_TEMP/base/bin/python" --no-deps -r backend/requirements/base.txt
+          echo "::notice::macOS $(sw_vers -productVersion) on $(uname -m), $(sysctl -n machdep.cpu.brand_string)"
+      - name: Set up local processing and run OCR on the CPU
+        run: '"$RUNNER_TEMP/base/bin/python" backend/tests/ocr_sample/run_installed.py "$RUNNER_TEMP/uv/uv" "$RUNNER_TEMP/work"'
+      - name: Run the backend tests
+        if: ${{ !cancelled() }}
+        run: |
+          PY="$RUNNER_TEMP/work/data/envs/local/bin/python"
+          "$RUNNER_TEMP/uv/uv" pip install --python "$PY" pytest rarfile==$(sed -n 's/^rarfile==//p' backend/requirements/base.txt)
+          # The package list test compares with the Linux development environment.
+          "$PY" -m pytest backend/tests -q -p no:cacheprovider --deselect backend/tests/test_installer.py::test_package_lists_match_the_development_environment 2>&1 | tee pytest.txt || true
+          grep -E '^(FAILED|ERROR)' pytest.txt | head -8 | sed 's/^/::error::/' || true
+          echo "::notice::pytest: $(tail -n 1 pytest.txt)"
+          tail -n 1 pytest.txt | grep -q passed && ! tail -n 1 pytest.txt | grep -qE 'failed|error'
+      - name: Try the Mac GPU (may not work on GitHub's virtual machines)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          MOKUROMANAGER_MPS: "1"
+        run: '"$RUNNER_TEMP/base/bin/python" backend/tests/ocr_sample/run_installed.py "$RUNNER_TEMP/uv/uv" "$RUNNER_TEMP/work"'

@@ -18,7 +18,7 @@ from typing import Callable
 
 from . import models
 from .colab import Colab
-from .layout import COLAB_SUPPORTED, REQUIREMENTS, WINDOWS, Layout, env_python
+from .layout import COLAB_SUPPORTED, MACOS, REQUIREMENTS, WINDOWS, Layout, env_python
 from .ocr_service import OcrService
 
 PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
@@ -45,6 +45,9 @@ if WINDOWS:
     VARIANTS["cuda"] = (
         *VARIANTS["cuda"][:2], [("cuda-torch-windows", ["--index-url", PYTORCH_CUDA]), *extras], *VARIANTS["cuda"][3:]
     )
+if MACOS:
+    # PyPI's torch is the Mac build. There are none for Intel Macs any more.
+    VARIANTS["cpu"] = (*VARIANTS["cpu"][:2], [("torch-macos", []), ("cpu", [])], *VARIANTS["cpu"][3:])
 VARIANT_FOR = {"local": "cpu", "nvidia": "cuda"}
 if COLAB_SUPPORTED:
     VARIANT_FOR["colab"] = "colab"

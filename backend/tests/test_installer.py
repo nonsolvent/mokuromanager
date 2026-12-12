@@ -13,7 +13,7 @@ import pytest
 from mokuro_backend import installer as installer_module
 from mokuro_backend import models
 from mokuro_backend.installer import Installer
-from mokuro_backend.layout import REQUIREMENTS, Layout
+from mokuro_backend.layout import MACOS, REQUIREMENTS, Layout
 
 BACKEND = Path(__file__).resolve().parents[1]
 FAKE_UV = """#!/bin/sh
@@ -91,7 +91,7 @@ def test_local_then_nvidia_then_back(setup):
     setup.install("local")
     setup.check_ready("local")
     assert part(setup, "local") and not part(setup, "nvidia")
-    assert "whl/cpu" in setup.calls()
+    assert ("torch-macos" if MACOS else "whl/cpu") in setup.calls()
     setup.install("nvidia")
     assert part(setup, "local") and part(setup, "nvidia")
     setup.remove("nvidia")
@@ -170,3 +170,8 @@ def test_windows_lists_match_the_others():
     cuda = pins("cuda")
     assert pins("cuda-torch-windows") == {k: cuda[k] + "+cu128" for k in ("torch", "torchvision")}
     assert not set(pins("windows")) & set(cuda)
+
+
+def test_mac_list_matches_the_others():
+    cuda = pins("cuda")
+    assert pins("torch-macos") == {k: cuda[k] for k in ("torch", "torchvision")}

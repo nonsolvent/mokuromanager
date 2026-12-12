@@ -9,6 +9,7 @@ from pathlib import Path
 
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
 WINDOWS = os.name == "nt"
+MACOS = sys.platform == "darwin"
 # Google's Colab tool only supports Linux and macOS.
 COLAB_SUPPORTED = not WINDOWS
 

@@ -38,16 +38,20 @@ def main() -> None:
     from mokuro.legacy.overlay_generator import generate_legacy_html
     from mokuro.volume import VolumeCollection
 
+    from .layout import MACOS
     from .models import DETECTOR_DIR
     from .ocr_engine import ProgressGenerator
 
     cache.root = DETECTOR_DIR
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # On a Mac, manga-ocr would pick the GPU (MPS) by itself. Others reported crashes there, so it is opt-in.
+    use_mps = MACOS and os.environ.get("MOKUROMANAGER_MPS") == "1" and torch.backends.mps.is_available()
+    device = "cuda" if torch.cuda.is_available() else "mps" if use_mps else "cpu"
     channel.event("ready", device=device)
 
     current: dict = {}
     generator = ProgressGenerator(
+        force_cpu=MACOS and not use_mps,
         on_status=lambda status: channel.event("status", path=current["path"], status=status),
         on_page=lambda done, total: channel.event("page", path=current["path"], done=done, total=total),
     )

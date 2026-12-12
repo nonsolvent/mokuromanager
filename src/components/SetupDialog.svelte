@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { version } from "../../package.json";
   import { app, type Part } from "../lib/store.svelte";
   import Dialog from "./Dialog.svelte";
 
@@ -62,6 +63,7 @@
     </li>
   </ul>
   <p class="muted small">Changing the library folder doesn't move your manga. Move it yourself first, then choose the new place.</p>
+  <p class="muted small version">mokuro manager {version}</p>
 
   {#snippet actions()}
     <button class="btn" onclick={onclose}>{working ? "Continue in background" : nothingYet ? "Skip for now" : "Close"}</button>
@@ -76,5 +78,6 @@
   .text { flex: 1; min-width: 0; }
   .on { margin-left: 8px; color: var(--ready); font-weight: 700; }
   .path { overflow-wrap: anywhere; }
+  .version { margin-top: 12px; }
   .progress { flex-basis: 100%; display: grid; gap: 6px; overflow-wrap: anywhere; }
 </style>

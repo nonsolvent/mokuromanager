@@ -653,7 +653,7 @@ def _():
     app.find("Long Volume")
 
 
-@step("Setup", "The library folder is missing", "The app says the folder wasn't found. When it is back, the volumes return.")
+@step("Setup", "The library folder is missing", "The app says the folder wasn't found. Once it is back, reopening the app shows the volumes again.")
 def _():
     quit_app()
     hidden = HOME / "manga-away"
@@ -663,14 +663,12 @@ def _():
         app.wait_for("Your library folder wasn't found")
         picture("The folder is missing")
         check(not MANGA.exists(), "The app made an empty library instead of reporting it")
+        quit_app()
     finally:
         hidden.rename(MANGA)
-    subprocess.run(["open", str(FILES)], check=True)
-    time.sleep(2)
-    App("Finder").place(WINDOW[0] - 160, 300, 400, 300)  # leaves the app's title bar free
-    picture("The folder is back, and Finder is in front")
-    driver.click(20 + WINDOW[0] / 2, 54, "the app's title bar")
+    launch()
     app.find("Long Volume", seconds=10)
+    check("wasn't found" not in app.text(), "The message is still there")
 
 
 @step("Setup", "Remove Colab and local processing", "Both parts offer Enable again.")

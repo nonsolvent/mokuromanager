@@ -2,7 +2,7 @@
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 
-Run from source, or use the AppImage (Linux) or the installer (Windows) on releases. A version for Apple Silicon Macs is being tested.
+Run from source, or download it from releases: an AppImage for Linux, an installer for Windows, or a `.dmg` for Apple Silicon Macs.
 
 ![Empty library, ready to import](photos/photo1.png)
 
@@ -21,7 +21,7 @@ Point it at raw manga and it turns each volume into a book you can read with sel
 
 ## Local or Google Colab
 
-OCR runs on your own CPU or NVIDIA GPU, offline after setup, or on a free Google Colab T4 when you don't have the hardware. Setup is also where you pick the library folder.
+OCR runs on your own CPU or NVIDIA GPU (Linux and Windows), offline after setup, or on a free Google Colab T4 when you don't have the hardware. Setup is also where you pick the library folder.
 
 ![Setup: processing mode and library folder](photos/3.png)
 
@@ -55,6 +55,8 @@ To import `.rar` files, install 7-Zip or WinRAR.
 
 Needs an Apple Silicon Mac with macOS 13 or newer. Open the `.dmg` and drag the app to Applications. It isn't notarized by Apple, so the first launch is blocked: go to System Settings > Privacy & Security and choose Open Anyway.
 
+To import `.rar` files, macOS's own tool is used. If it can't read one, the app tells you: install `unar` with Homebrew, or unpack the file yourself and import the folder.
+
 Open in Mokuro Reader needs Chrome or Firefox as the default browser, because Safari blocks it. With Safari, use Export ZIP and upload the file there.
 
 OCR runs on the CPU or on Google Colab. The library is `manga` in your home folder, everything else is in `~/Library/Application Support/mokuromanager`.
@@ -81,6 +83,7 @@ npm run tauri dev       # run the app
 npm run tauri build     # release binary for this PC only, in src-tauri/target/release
 packaging/build.sh      # AppImage for other PCs, in release/ (needs Docker)
 packaging/build-windows.sh  # Windows installer, in release/ (built on Linux, needs Docker)
+packaging/build-macos.sh    # Mac .dmg, in release/ (needs an Apple Silicon Mac)
 npm run test:backend    # backend tests
 ```
 

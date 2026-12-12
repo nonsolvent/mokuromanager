@@ -18,7 +18,7 @@ curl -fsSL https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-a
 rm -f macos/uvx
 
 # Python with the packages the manager needs. OCR packages are installed later, by the app.
-macos/uv python install cpython-3.11.18-macos-aarch64-none
+macos/uv python install --no-bin cpython-3.11.18-macos-aarch64-none
 cp -R "$UV_PYTHON_INSTALL_DIR/cpython-3.11.18-macos-aarch64-none" macos/python
 chmod -R u+w macos/python
 P=macos/python
@@ -33,7 +33,8 @@ rm -rf $L/site-packages/bin
 cp -R "$SRC/backend/mokuro_backend" "$SRC/backend/requirements" macos/backend/
 # Compiled here, so that the app writes nothing into its own folder, which would break its signature.
 find macos -name __pycache__ -prune -exec rm -r {} +
-$P/bin/python3.11 -m compileall -q -j 0 --invalidation-mode unchecked-hash macos/backend $L || true
+# This Python must not cache the modules it loads itself: compileall would keep those files, and they get rewritten later.
+PYTHONDONTWRITEBYTECODE=1 $P/bin/python3.11 -m compileall -q -j 0 --invalidation-mode unchecked-hash macos/backend $L || true
 du -sh macos/python
 
 npm ci --no-audit --no-fund

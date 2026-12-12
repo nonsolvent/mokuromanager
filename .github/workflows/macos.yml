@@ -58,6 +58,7 @@ jobs:
           cp -R "$RUNNER_TEMP/dmg/mokuro manager.app" /Applications/
           hdiutil detach "$RUNNER_TEMP/dmg"
           codesign --verify --deep --strict "$APP" || fail "The signature is not valid."
+          touch "$RUNNER_TEMP/installed"; sleep 1
           start
           screencapture -x shots/1-first-launch.png
           test -d "$HOME/manga" || fail "The library folder was not created."
@@ -72,7 +73,9 @@ jobs:
           ls "$HOME/Library/Application Support/mokuromanager/thumbs" | grep -q . || fail "No cover was made."
           pgrep -x mokuromanager >/dev/null || fail "The app closed by itself."
           stop
-          codesign --verify --deep --strict "$APP" || fail "Running the app changed its files."
+          find "$APP" -type f -newer "$RUNNER_TEMP/installed" > changed.txt
+          test ! -s changed.txt || fail "Running the app changed its files: $(head -n 10 changed.txt | awk '{printf "%%0A%s", $0}')"
+          codesign --verify --deep --strict "$APP" 2> signature.txt || fail "The signature broke: $(head -n 5 signature.txt | awk '{printf "%%0A%s", $0}')"
           echo "::notice::The app opened, showed the library, made a cover and closed cleanly"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

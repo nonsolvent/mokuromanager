@@ -133,9 +133,16 @@ class App:
         click(*node.center, name)
         time.sleep(0.5)
 
+    def problems(self) -> set[str]:
+        return {line for line in self.text().splitlines() if line.startswith(("Failed: ", "Could not "))}
+
     def wait_for(self, text: str, seconds: float = 15) -> None:
         deadline = time.time() + seconds
+        before = self.problems()
         while not any(text in t for n in self.nodes() for t in n.names):
+            new = self.problems() - before
+            if new and not any(text in t for t in new):
+                raise AssertionError(f"The app shows: {new.pop()}")  # waiting on would be pointless
             if time.time() > deadline:
                 raise NotFound(f"The text '{text}' did not appear within {seconds:.0f} s")
             time.sleep(0.5)

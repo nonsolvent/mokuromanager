@@ -63,7 +63,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - Tested in a Windows 10 22H2 VM (`virsh -c qemu:///session`, `win10-mokuro`, snapshot `clean-windows`): install, update, import, Mokuro Reader link, CPU setup, OCR, Read. Colab there: setup, sign-in page, removal with Google's CLI; uploads, cancel and crash cleanup with a fake one. Untested: a real sign-in and Colab machine on Windows, NVIDIA, RAR through Windows' `tar`, Windows 11.
 
 ## macOS
-- Build: `packaging/build-macos.sh` → `release/mokuro-manager-arm64.dmg`. Needs a Mac, so `.github/workflows/macos.yml` runs it on pushes to `macos-test`, with screenshots and the DMG as artifacts. Ad-hoc signed, not notarized.
+- Build: `packaging/build-macos.sh` → `release/mokuro-manager-arm64.dmg`. Needs a Mac, so `.github/workflows/macos.yml` runs it and the walkthrough on pushes to `macos-test`, with screenshots and the DMG as artifacts. Ad-hoc signed, not notarized.
 - Apple Silicon only: PyTorch 2.10 has no Intel build. An Intel version could only offer Colab, with `cryptography` 48.x and macOS 14.
 - Like Windows: Python and the `base` packages are inside the app (`bundled_command` in `main.rs`), precompiled so that nothing is written into the app.
 - NVIDIA is hidden on every Mac: PyTorch has no CUDA build there. External NVIDIA GPUs only work through tinygrad.
@@ -72,7 +72,8 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro 0.2
 - `icon.icns` is the logo on a white rounded square.
 - `backend/tests/mac_app/walkthrough.py` uses every feature of the installed app on GitHub's Mac, with pictures. They go to the branch `macos-test-pictures`. `make_slideshow.py` numbers them and marks the clicks. Colab after the sign-in page is `fake_colab.py`.
 - RAR without other tools uses macOS's `bsdtar`, which can't read every RAR (`unpack_with_macos`).
-- Safari blocks the Mokuro Reader import before it reaches our server, so another browser is opened (`open_link`).
+- Safari blocks the Mokuro Reader import before it reaches our server. If it is the default browser, the app says so and opens nothing (`open_link`). Never open another browser than the user's (owner's rule).
+- `backend/tests/mac_app/steps.txt` picks the walkthrough's steps. Only run what failed or whose code changed (owner's rule); everything before a release. `macos-ocr.yml` runs only when OCR or setup code changes.
 - Tested on GitHub's virtual M1: setup, OCR output identical to Linux on CPU and GPU. Untested: everything that needs a person at a Mac (drag and drop, Read, Colab sign-in, first-launch warning), RAR.
 
 ## Colab (`Processing: Local | Colab`)

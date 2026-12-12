@@ -73,34 +73,24 @@ def test_a_volume_without_ocr_is_refused(tmp_path):
         ReaderServer(tmp_path).link(tmp_path / "manga/Solo", tmp_path / "manga")
 
 
-@pytest.mark.parametrize("default,installed,opened", [
-    ("com.google.chrome", [], "default"), (None, ["Firefox"], "Firefox"), ("com.apple.safari", ["Google Chrome", "Firefox"], "Google Chrome"), (None, [], None),
-])
-def test_safari_is_avoided_on_a_mac(tmp_path, monkeypatch, default, installed, opened):
+@pytest.mark.parametrize("default,works", [("com.google.chrome", True), ("org.mozilla.firefox", True), ("com.apple.safari", False), (None, False)])
+def test_safari_users_are_told_and_no_other_browser_is_opened(tmp_path, monkeypatch, default, works):
     import plistlib
-    from types import SimpleNamespace
 
     from mokuro_backend import reader
 
-    used = []
+    opened = []
     monkeypatch.setattr(reader, "MACOS", True)
     monkeypatch.delenv("BROWSER", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(reader.webbrowser, "open", lambda link: used.append("default"))
-
-    def run(command, **options):
-        if command[2] in installed:
-            used.append(command[2])
-        return SimpleNamespace(returncode=command[2] not in installed)
-
-    monkeypatch.setattr(reader.subprocess, "run", run)
+    monkeypatch.setattr(reader.webbrowser, "open", opened.append)
     if default:
         settings = tmp_path / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
         settings.parent.mkdir(parents=True)
         settings.write_bytes(plistlib.dumps({"LSHandlers": [{"LSHandlerURLScheme": "https", "LSHandlerRoleAll": default}]}))
-    if opened is None:
-        with pytest.raises(RuntimeError, match="Safari can't"):
-            reader.open_link("https://x")
+    if works:
+        reader.open_link("https://x")
     else:
-        assert reader.open_link("https://x") == (None if opened == "default" else opened)
-        assert used == [opened]
+        with pytest.raises(RuntimeError, match="Safari doesn't allow"):
+            reader.open_link("https://x")
+    assert opened == (["https://x"] if works else [])

@@ -1,0 +1,5 @@
+# Titles of the walkthrough's steps to run, one per line. Steps they need are added. Nothing here means all.
+Read
+Open in Mokuro Reader
+Export ZIP
+The library folder is missing

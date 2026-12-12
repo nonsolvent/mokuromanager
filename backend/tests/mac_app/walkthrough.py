@@ -1,7 +1,8 @@
 """Uses every feature of the installed Mac app, with a picture of each step.
 
 Usage: walkthrough.py <app> <output folder>. Meant for GitHub's Macs: it replaces ~/manga and the app's data.
-Writes report.html with all pictures. A failed step doesn't stop the others.
+Writes report.html with all pictures. A failed step doesn't stop the others, except those that need it.
+steps.txt beside this file can limit it to some steps. The library is then filled directly, without the app.
 """
 from __future__ import annotations
 
@@ -60,6 +61,43 @@ def picture(caption: str = "", wait: float = 0.6, **place) -> Path:
 def picture_of_click(what: str, start, end) -> None:
     """The picture stays as it is. make_slideshow.py draws the red circle."""
     picture(what, wait=0, click=start, drag_end=end, screen=driver.screen_size())
+
+
+# Steps that can't work without an earlier one.
+LOCAL, COLAB, CONNECTED = "Set up local processing", "Set up Colab", "Sign in with a wrong code, then a right one"
+NEEDS = {
+    "Run one volume and queue another": LOCAL, "Cancel the running volume": "Run one volume and queue another",
+    "Read from the Activity list": "Cancel the running volume", "Dismiss a finished job and fold the Activity list": "Cancel the running volume",
+    "Quit during OCR, then continue": LOCAL, "Google's real sign-in page": COLAB, CONNECTED: COLAB,
+    "Process a volume on Colab": CONNECTED, "Shut down the machine": "Process a volume on Colab", "No free machine": CONNECTED,
+    "Disconnect": CONNECTED, "An update for a part": COLAB, "Process the dropped folder": "Drag a folder from Finder",
+}
+
+
+def chosen_steps() -> list[tuple]:
+    lines = Path(__file__).with_name("steps.txt").read_text(encoding="utf-8").splitlines()
+    wanted = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    if not wanted:
+        return steps
+    unknown = wanted - {title for _, title, _, _ in steps}
+    if unknown:
+        sys.exit(f"steps.txt names unknown steps: {unknown}")
+    while more := {NEEDS[title] for title in wanted if title in NEEDS} - wanted:
+        wanted |= more
+    return [s for s in steps if s[1] in wanted]
+
+
+def fill_library() -> None:
+    """What the import steps would have left."""
+    MANGA.mkdir()
+    shutil.copytree(sample["series"], MANGA / "Sample Series")
+    shutil.copytree(sample["long"], MANGA / "Long Volume")
+    shutil.copytree(FILES / "work/zipped", MANGA / "Zipped Volume")
+    shutil.copytree(FILES / "work/rar", MANGA / "Rar Volume")
+    shutil.copytree(sample["loose"], MANGA / "unnamed_volume_00000000")
+    shutil.copytree(FILES / "work/Finished Book", MANGA / "Finished/Finished Book")
+    with zipfile.ZipFile(sample["finished"]) as zf:
+        zf.extract("Finished Book.mokuro", MANGA / "Finished")
 
 
 def check(condition, problem: str) -> None:
@@ -346,42 +384,33 @@ def _():
     app.click("Close")
 
 
+def page_shown(used: App, title: str) -> bool:
+    return any(title in str(driver.attribute(w, "AXTitle")) for w in used.windows())
+
+
 @step("Volumes", "Read", "The browser shows the pages of Finished Book.")
 def _():
     close_browsers()
     menu("Finished Book", "Read")
-    used = browser(8)
-    picture(f"Opened in {used.process}")
-    check((MANGA / "Finished/Finished Book.html").exists(), "The page to read was not made")
-    titles = [str(driver.attribute(w, "AXTitle")) for w in used.windows()]
-    close_browsers()
-    check(any("Finished Book" in t for t in titles), f"The browser window shows something else: {titles}")
-
-
-@step("Volumes", "Open in Mokuro Reader", "Chrome opens instead of Safari, which can't do this. reader.mokuro.app asks to import Finished Book, then has it in its catalog. This is a live website and may look different.")
-def _():
-    first_run = HOME / "Library/Application Support/Google/Chrome/First Run"  # no welcome page
-    first_run.parent.mkdir(parents=True, exist_ok=True)
-    first_run.touch()
-    menu("Finished Book", "Open in Mokuro Reader")
-    used = browser(12)
-    check(used.process != "Safari", "Safari was opened")
-    driver.AXUIElementSetAttributeValue(used.root(), "AXManualAccessibility", True)
-    time.sleep(2)
-    picture(f"The website in {used.process}")
-    used.click("Import")
-    time.sleep(1)
-    picture("1 second after Import")
+    used = browser(2)
     try:
-        used.click("Allow", seconds=4)
-    except NotFound:
-        pass  # this version of the browser doesn't ask
-    time.sleep(10)
-    picture("10 seconds later")
-    text = " ".join(t for n in used.nodes() for t in n.names)
-    shutil.copy2(DATA / "manager.log", OUT / "manager-after-reader.log")
-    close_browsers()
-    check("Finished" in text and "catalog is currently empty" not in text, "The volume didn't arrive. See the pictures")
+        # The first start of Safari can take long.
+        until(lambda: page_shown(used, "Finished Book"), 45, "The browser doesn't show Finished Book")
+        time.sleep(2)
+        picture(f"Opened in {used.process}")
+    finally:
+        close_browsers()
+    check((MANGA / "Finished/Finished Book.html").exists(), "The page to read was not made")
+
+
+@step("Volumes", "Open in Mokuro Reader", "Safari is the default browser here and doesn't allow this. The app says so, says what to do instead and opens no browser.")
+def _():
+    menu("Finished Book", "Open in Mokuro Reader")
+    app.wait_for("Safari doesn't allow this import")
+    time.sleep(3)
+    picture("The message")
+    check(not any(pids(b, exact=True) for b in BROWSERS), "A browser was opened")
+    app.click("Dismiss")
 
 
 @step("Volumes", "Export ZIP", "The Mac save window, then a message that Finished Book was exported.")
@@ -749,7 +778,7 @@ def write_report() -> None:
 <style>body{{font:16px/1.5 system-ui;max-width:1100px;margin:auto;padding:16px;background:#fff;color:#222}}img{{max-width:100%;border:1px solid #bbb}}
 figure{{margin:12px 0 24px}}figcaption{{color:#555}}section{{border-left:5px solid #3a8a4d;padding-left:16px;margin:32px 0}}.bad{{border-color:#c8402c}}
 h3 span{{font-size:14px;color:#3a8a4d}}.bad h3 span{{color:#c8402c}}pre{{white-space:pre-wrap;background:#f4f4f4;padding:8px}}</style>
-<h1>mokuro manager on a Mac</h1><p>{len(results) - len(failed)} of {len(steps)} steps passed. RAR sample: {sample.get("rar_kind", "?")}.
+<h1>mokuro manager on a Mac</h1><p>{len(results) - len(failed)} of {len(results)} steps passed. RAR sample: {sample.get("rar_kind", "?")}.
 The Colab steps after the real sign-in page use a stand-in for Google.</p><ul>{failures}</ul>{"".join(parts)}""", encoding="utf-8")
 
 
@@ -773,9 +802,18 @@ def main() -> None:
         shutil.rmtree(HOME / "Library" / domain / "com.tsuyushirazu.mokuromanager", ignore_errors=True)
     sample.update(samples.make_all(FILES, HOME / "Downloads"))
     dumps = []
-    for section, title, expect, action in steps:
-        results.append({"section": section, "title": title, "expect": expect, "pictures": [], "problem": ""})
+    todo = chosen_steps()
+    if len(todo) < len(steps):
+        fill_library()
+        if todo[0][1] != "Open the app":
+            launch()
+            app.click("Skip for now")
+    for section, title, expect, action in todo:
+        results.append({"section": section, "title": title, "expect": expect, "pictures": [], "problem": "", "seconds": 0})
         print(f"{len(results):2}. {title}", flush=True)
+        if any(r["title"] == NEEDS.get(title) and r["problem"] for r in results):
+            results[-1]["problem"] = f"Skipped, because it needs '{NEEDS[title]}'"
+            continue
         started = time.time()
         driver.before_click = picture_of_click
         try:
@@ -795,12 +833,13 @@ def main() -> None:
             recover()
         results[-1]["seconds"] = round(time.time() - started)
         write_report()
+    write_report()
     (OUT / "screen-contents-at-failures.txt").write_text("\n\n".join(dumps), encoding="utf-8")
     for log in ("manager.log", "ocr-worker.log", "setup.log", "colab.log"):
         if (DATA / log).exists():
             shutil.copy2(DATA / log, OUT)
     failed = [r for r in results if r["problem"]]
-    annotate("notice", f"Screen {width:.0f} x {height:.0f}. {len(results) - len(failed)} of {len(steps)} steps passed, "
+    annotate("notice", f"Screen {width:.0f} x {height:.0f}. {len(results) - len(failed)} of {len(results)} steps passed, "
                        f"{sum(len(r['pictures']) for r in results)} pictures.\n"
                        + "\n".join(f"{'FAIL' if r['problem'] else 'ok'} {i}. {r['title']} ({r['seconds']} s)" for i, r in enumerate(results, 1)))
     if failed:

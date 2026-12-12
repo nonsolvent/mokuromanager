@@ -55,6 +55,8 @@ To import `.rar` files, install 7-Zip or WinRAR.
 
 Needs an Apple Silicon Mac with macOS 13 or newer. Open the `.dmg` and drag the app to Applications. It isn't notarized by Apple, so the first launch is blocked: go to System Settings > Privacy & Security and choose Open Anyway.
 
+Open in Mokuro Reader needs Chrome or Firefox as the default browser, because Safari blocks it. With Safari, use Export ZIP and upload the file there.
+
 OCR runs on the CPU or on Google Colab. The library is `manga` in your home folder, everything else is in `~/Library/Application Support/mokuromanager`.
 
 ## How it fits together

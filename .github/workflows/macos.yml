@@ -3,119 +3,73 @@ on:
   push:
     branches: [macos-test]
   workflow_dispatch:
-permissions:
-  contents: read
 concurrency:  # a new push stops the older run
   group: macos-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  ocr:
-    runs-on: macos-15  # Apple Silicon
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install uv and the basic packages
-        run: |
-          curl -fsSL -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-apple-darwin.tar.gz
-          mkdir -p "$RUNNER_TEMP/uv" && tar -xzf uv.tar.gz --strip-components 1 -C "$RUNNER_TEMP/uv"
-          "$RUNNER_TEMP/uv/uv" venv --managed-python --python 3.11 "$RUNNER_TEMP/base"
-          "$RUNNER_TEMP/uv/uv" pip install --python "$RUNNER_TEMP/base/bin/python" --no-deps -r backend/requirements/base.txt
-          echo "::notice::macOS $(sw_vers -productVersion) on $(uname -m), $(sysctl -n machdep.cpu.brand_string)"
-      - name: Set up local processing and run OCR on the CPU
-        run: '"$RUNNER_TEMP/base/bin/python" backend/tests/ocr_sample/run_installed.py "$RUNNER_TEMP/uv/uv" "$RUNNER_TEMP/work"'
-      - name: Run the backend tests
-        if: ${{ !cancelled() }}
-        run: |
-          PY="$RUNNER_TEMP/work/data/envs/local/bin/python"
-          "$RUNNER_TEMP/uv/uv" pip install --python "$PY" pytest rarfile==$(sed -n 's/^rarfile==//p' backend/requirements/base.txt)
-          # The package list test compares with the Linux development environment.
-          "$PY" -m pytest backend/tests -q -p no:cacheprovider --deselect backend/tests/test_installer.py::test_package_lists_match_the_development_environment 2>&1 | tee pytest.txt || true
-          grep -E '^(FAILED|ERROR)' pytest.txt | head -8 | sed 's/^/::error::/' || true
-          echo "::notice::pytest: $(tail -n 1 pytest.txt)"
-          tail -n 1 pytest.txt | grep -q passed && ! tail -n 1 pytest.txt | grep -qE 'failed|error'
-      - name: Try the Mac GPU (may not work on GitHub's virtual machines)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          MOKUROMANAGER_MPS: "1"
-        run: '"$RUNNER_TEMP/base/bin/python" backend/tests/ocr_sample/run_installed.py "$RUNNER_TEMP/uv/uv" "$RUNNER_TEMP/work"'
   app:
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-15  # Apple Silicon
+    timeout-minutes: 60
+    permissions:
+      contents: write  # for the pictures branch
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            packaging/.cache/target-macos/release/.fingerprint
+            packaging/.cache/target-macos/release/build
+            packaging/.cache/target-macos/release/deps
+            packaging/.cache/uv
+            packaging/.cache/uv-python
+            ~/.cargo/registry
+          key: macos-app-${{ hashFiles('src-tauri/Cargo.lock', 'backend/requirements/base.txt', 'packaging/build-macos.sh') }}
       - name: Build the app
         run: |
           packaging/build-macos.sh 2>&1 | tee build.txt
           test -f release/mokuro-manager-arm64.dmg || { echo "::error::$(tail -n 25 build.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
           echo "::notice::DMG size: $(du -h release/mokuro-manager-arm64.dmg | cut -f1)"
-      - name: Install and open it
+      - uses: actions/cache/save@v4  # now, so that a failed walkthrough doesn't prevent it
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            packaging/.cache/target-macos/release/.fingerprint
+            packaging/.cache/target-macos/release/build
+            packaging/.cache/target-macos/release/deps
+            packaging/.cache/uv
+            packaging/.cache/uv-python
+            ~/.cargo/registry
+          key: macos-app-${{ hashFiles('src-tauri/Cargo.lock', 'backend/requirements/base.txt', 'packaging/build-macos.sh') }}
+      - name: Install it, use it and take pictures
         run: |
           APP="/Applications/mokuro manager.app"
-          LOG="$HOME/Library/Application Support/mokuromanager/manager.log"
-          fail() { echo "::error::$1 $(tail -n 20 "$LOG" 2>/dev/null | awk '{printf "%%0A%s", $0}')"; screencapture -x shots/failed.png || true; exit 1; }
-          start() { open "$APP"; for i in $(seq 30); do pgrep -f mokuro_backend.manager >/dev/null && break; sleep 1; done; pgrep -f mokuro_backend.manager >/dev/null || fail "The backend did not start."; sleep 12; }
-          stop() { pkill -x mokuromanager; for i in $(seq 10); do pgrep -f mokuro_backend.manager >/dev/null || return 0; sleep 1; done; fail "The backend kept running after the app closed."; }
-          mkdir -p shots
+          UV="$CACHE/app-macos/macos/uv"
+          "$UV" venv --managed-python --python 3.11 "$RUNNER_TEMP/ui"
+          "$UV" pip install --python "$RUNNER_TEMP/ui/bin/python" pillow==12.1.0 pyobjc-framework-Quartz==13.1 pyobjc-framework-ApplicationServices==13.1
+          # Only to make a sample. Homebrew no longer has it.
+          curl -fsSL https://www.rarlab.com/rar/rarmacos-arm-723.tar.gz | tar -xz -C "$RUNNER_TEMP" && cp "$RUNNER_TEMP/rar/rar" "$RUNNER_TEMP/ui/bin/" || echo "No rar program, using an uncompressed RAR"
+          export PATH="$RUNNER_TEMP/ui/bin:$PATH"
           hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" release/mokuro-manager-arm64.dmg
           cp -R "$RUNNER_TEMP/dmg/mokuro manager.app" /Applications/
           hdiutil detach "$RUNNER_TEMP/dmg"
-          codesign --verify --deep --strict "$APP" || fail "The signature is not valid."
+          codesign --verify --deep --strict "$APP" || { echo "::error::The signature is not valid."; exit 1; }
           touch "$RUNNER_TEMP/installed"; sleep 1
-          start
-          screencapture -x shots/1-first-launch.png
-          test -d "$HOME/manga" || fail "The library folder was not created."
-          stop
-          mkdir -p "$HOME/manga/Sample"
-          cp -R backend/tests/ocr_sample/pages "$HOME/manga/Sample/巻 1"
-          start
-          screencapture -x shots/2-library-behind-setup.png
-          osascript -e 'tell application "System Events" to key code 53' || echo "::notice::Could not press Escape"
-          sleep 3
-          screencapture -x shots/3-library.png
-          ls "$HOME/Library/Application Support/mokuromanager/thumbs" | grep -q . || fail "No cover was made."
-          pgrep -x mokuromanager >/dev/null || fail "The app closed by itself."
-          stop
+          result=0
+          "$RUNNER_TEMP/ui/bin/python" backend/tests/mac_app/walkthrough.py "$APP" walkthrough || result=1
           find "$APP" -type f -newer "$RUNNER_TEMP/installed" > changed.txt
-          test ! -s changed.txt || fail "Running the app changed its files: $(head -n 10 changed.txt | awk '{printf "%%0A%s", $0}')"
-          codesign --verify --deep --strict "$APP" 2> signature.txt || fail "The signature broke: $(head -n 5 signature.txt | awk '{printf "%%0A%s", $0}')"
-          echo "::notice::The app opened, showed the library, made a cover and closed cleanly"
+          test ! -s changed.txt || { echo "::error::Running the app changed its files: $(head -n 10 changed.txt | awk '{printf "%%0A%s", $0}')"; result=1; }
+          codesign --verify --deep --strict "$APP" || { echo "::error::Running the app broke its signature."; result=1; }
+          exit $result
+        env:
+          CACHE: ${{ github.workspace }}/packaging/.cache
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: mokuro-manager-macos
           path: |
             release/mokuro-manager-arm64.dmg
-            shots/
-  walkthrough:
-    needs: app
-    runs-on: macos-15
-    timeout-minutes: 60
-    permissions:
-      contents: write  # for the pictures branch
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: mokuro-manager-macos
-          path: built
-      - name: Use every feature and take pictures
-        run: |
-          curl -fsSL https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-apple-darwin.tar.gz | tar -xz --strip-components 1 -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/uv" venv --managed-python --python 3.11 "$RUNNER_TEMP/ui"
-          "$RUNNER_TEMP/uv" pip install --python "$RUNNER_TEMP/ui/bin/python" pillow==12.1.0 pyobjc-framework-Quartz==13.1 pyobjc-framework-ApplicationServices==13.1
-          # Only to make a sample. Homebrew no longer has it.
-          curl -fsSL https://www.rarlab.com/rar/rarmacos-arm-723.tar.gz | tar -xz -C "$RUNNER_TEMP" && cp "$RUNNER_TEMP/rar/rar" "$RUNNER_TEMP/ui/bin/" || echo "No rar program, using an uncompressed RAR"
-          export PATH="$RUNNER_TEMP/ui/bin:$PATH"
-          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" built/release/mokuro-manager-arm64.dmg
-          cp -R "$RUNNER_TEMP/dmg/mokuro manager.app" /Applications/
-          hdiutil detach "$RUNNER_TEMP/dmg"
-          "$RUNNER_TEMP/ui/bin/python" backend/tests/mac_app/walkthrough.py "/Applications/mokuro manager.app" walkthrough
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: walkthrough-pictures
-          path: walkthrough/
+            walkthrough/
       - name: Put the pictures on their own branch
         if: ${{ !cancelled() }}
         run: |

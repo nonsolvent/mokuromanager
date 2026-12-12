@@ -1,4 +1,4 @@
-# mokuro manager
+# mokuro manager (mankan)
 
 A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
 

@@ -119,7 +119,8 @@ def running() -> bool:
 def launch() -> None:
     subprocess.run(["open", str(BUNDLE)], check=True)
     until(lambda: running() and pids(MANAGER) and app.windows(), 40, "The app did not start")
-    app.find("Pick files", seconds=30)
+    # The Setup window hides the buttons behind it, also from accessibility.
+    until(lambda: any(t in ("Pick files", "Skip for now") for n in app.nodes() for t in n.names), 30, "The app's window stayed empty")
     time.sleep(2)
     app.place(20, 40, *WINDOW)
 
@@ -850,4 +851,9 @@ def main() -> None:
 
 WINDOW = (1120, 760)
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:  # outside the steps, which handle their own
+        annotate("error", f"The walkthrough itself crashed.\n{traceback.format_exc()}")
+        subprocess.run(["screencapture", "-x", str(OUT / "crashed.png")])
+        sys.exit(1)

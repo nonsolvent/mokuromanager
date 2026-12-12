@@ -84,3 +84,28 @@ jobs:
           path: |
             release/mokuro-manager-arm64.dmg
             shots/
+  walkthrough:
+    needs: app
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: mokuro-manager-macos
+          path: built
+      - name: Use every feature and take pictures
+        run: |
+          curl -fsSL https://github.com/astral-sh/uv/releases/download/0.13.8/uv-aarch64-apple-darwin.tar.gz | tar -xz --strip-components 1 -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/uv" venv --managed-python --python 3.11 "$RUNNER_TEMP/ui"
+          "$RUNNER_TEMP/uv" pip install --python "$RUNNER_TEMP/ui/bin/python" pillow==12.1.0 pyobjc-framework-Quartz==13.1 pyobjc-framework-ApplicationServices==13.1
+          brew install --cask rar || echo "No rar program, using an uncompressed RAR"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" built/release/mokuro-manager-arm64.dmg
+          cp -R "$RUNNER_TEMP/dmg/mokuro manager.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/ui/bin/python" backend/tests/mac_app/walkthrough.py "/Applications/mokuro manager.app" walkthrough
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: walkthrough-pictures
+          path: walkthrough/

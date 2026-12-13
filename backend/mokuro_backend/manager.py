@@ -68,6 +68,9 @@ class Manager:
             "system.info": self.system_info,
             "library.list": lambda: library.scan(self.manga_dir) if self.layout.library_found() else [],
             "library.setFolder": self.set_library_folder,
+            "library.move": self.move_volume,
+            "library.renameMany": self.rename_many,
+            "library.moveMany": self.move_many,
             "setup.status": self.installer.status,
             "setup.install": self.installer.install,
             "setup.remove": self.installer.remove,
@@ -78,6 +81,7 @@ class Manager:
             "import.discard": self.import_discard,
             "ocr.enqueue": self.enqueue,
             "ocr.cancel": self.ocr.cancel,
+            "ocr.cancelAll": self.ocr.cancel_all,
             "ocr.dismiss": self.ocr.dismiss,
             "ocr.jobs": self.ocr.snapshot,
             "colab.status": self.colab.status,
@@ -92,6 +96,8 @@ class Manager:
             "volume.openInReader": self.open_in_reader,
             "volume.export": self.export_volume,
             "volume.exclude": self.exclude_volume,
+            "volume.removeOcr": self.remove_ocr,
+            "volume.ocrInfo": lambda path: library.ocr_made_by(self.volume(path)),
             "models.download": self.download_models,
         }
 
@@ -155,19 +161,27 @@ class Manager:
         self.pending_imports[import_id] = prepared
         return {"importId": import_id, "conflicts": prepared.conflicts(), "errors": prepared.errors}
 
-    def import_apply(self, importId: str) -> dict:
+    def import_apply(self, importId: str, keepExisting: bool = False) -> dict:
+        """keepExisting: import only what isn't in the library yet, instead of replacing it."""
         prepared = self.pending_imports.pop(importId)
         with self.import_lock:
             busy = self.ocr.busy_paths()
-            for conflict in prepared.conflicts():
+            for conflict in [] if keepExisting else prepared.conflicts():
                 target = Path(conflict["path"]).resolve()
                 if any(b.resolve() == target or target in b.resolve().parents for b in busy):
                     prepared.discard()
                     raise ValueError(f"{conflict['name']} is being processed. Wait for it to finish, then import again.")
             reported = len(prepared.errors)  # by import_prepare
-            errors = prepared.apply()[reported:]
+            before = {v["path"] for v in library.scan(self.manga_dir)}
+            replaced = [] if keepExisting else [Path(c["path"]) for c in prepared.conflicts()]
+            errors = prepared.apply(keepExisting)[reported:]
+            # What this import brought: new volumes, and those in folders it replaced (for Generate automatically).
+            volumes = [
+                v["path"] for v in library.scan(self.manga_dir)
+                if v["path"] not in before or any(r == Path(v["path"]) or r in Path(v["path"]).parents for r in replaced)
+            ]
         self.channel.event("library.changed")
-        return {"errors": errors}
+        return {"errors": errors, "volumes": volumes}
 
     def import_discard(self, importId: str) -> None:
         prepared = self.pending_imports.pop(importId, None)
@@ -209,6 +223,73 @@ class Manager:
 
     def export_volume(self, path: str, savePath: str) -> None:
         library.export_zip(self.volume(path), Path(savePath))
+
+    def move_volume(self, path: str, name: str, title: str | None = None, overwrite: bool = False) -> dict:
+        """Rename a volume, or move it to another title. Returns {"path"} or {"conflict"} (see library)."""
+        folder = self.volume(path)
+        with self.import_lock:
+            busy = [b.resolve() for b in self.ocr.busy_paths()]
+            target = (self.manga_dir / (title.strip() if title and title.strip() else "") / name.strip()).resolve()
+            for checked in (folder.resolve(), target):
+                if any(b == checked or checked in b.parents or b in checked.parents for b in busy):
+                    raise ValueError(f"{checked.name} is being processed. Cancel it or wait for it to finish first.")
+            result = library.move_volume(folder, self.manga_dir, name, title, overwrite)
+        if "path" in result:
+            # library patched the folder name into the .html (or deleted a page it didn't recognise,
+            # which Read writes again). Rebuilding it here took about a second per volume.
+            result.pop("html")
+            self.ocr.dismiss(path)
+        self.channel.event("library.changed")
+        return result
+
+    def move_many(self, moves: list[dict], overwrite: bool = False) -> list[dict]:
+        """moves: [{"path", "name", "title"}]. One request and one library refresh for all of them (a refresh
+        per volume made moving several slow). Per volume: {"path"}, {"conflict"} or {"error"}."""
+        results = []
+        with self.import_lock:
+            busy = [b.resolve() for b in self.ocr.busy_paths()]
+            for move in moves:
+                try:
+                    folder = self.volume(move["path"])
+                    title = (move.get("title") or "").strip()
+                    target = (self.manga_dir / title / move["name"].strip()).resolve()
+                    for checked in (folder.resolve(), target):
+                        if any(b == checked or checked in b.parents or b in checked.parents for b in busy):
+                            raise ValueError("OCR is running. Cancel it first.")
+                    result = library.move_volume(folder, self.manga_dir, move["name"], title or None, overwrite)
+                    result.pop("html", None)
+                    if "path" in result:
+                        self.ocr.dismiss(move["path"])
+                except (ValueError, OSError) as e:
+                    result = {"error": str(e)}
+                results.append(result)
+        self.channel.event("library.changed")
+        return results
+
+    def rename_many(self, renames: list[dict]) -> list[str]:
+        """renames: [{"path", "name"}] of one title. Returns the new paths, in the same order."""
+        folders = [(self.volume(r["path"]), r["name"]) for r in renames]
+        with self.import_lock:
+            busy = [b.resolve() for b in self.ocr.busy_paths()]
+            for folder, _ in folders:
+                target = folder.resolve()
+                if any(b == target or target in b.parents for b in busy):
+                    raise ValueError(f"{folder.name} is being processed. Cancel it or wait for it to finish first.")
+            results = library.rename_many(self.manga_dir, folders)
+        for folder, _ in folders:
+            self.ocr.dismiss(str(folder))
+        self.channel.event("library.changed")
+        return [r["path"] for r in results]
+
+    def remove_ocr(self, path: str) -> None:
+        folder = self.volume(path)
+        with self.import_lock:
+            target = folder.resolve()
+            if any(b.resolve() == target or target in b.resolve().parents for b in self.ocr.busy_paths()):
+                raise ValueError(f"{folder.name} is being processed. Cancel it or wait for it to finish first.")
+            library.remove_ocr(folder, self.manga_dir)
+        self.ocr.dismiss(path)
+        self.channel.event("library.changed")
 
     def exclude_volume(self, path: str) -> None:
         folder = self.volume(path)

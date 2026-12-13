@@ -232,15 +232,16 @@ def _():
     app.wait_for("Add your first manga")
 
 
-@step("First launch", "Change the theme and back", "The same window with the other theme, then with the first one again.")
+@step("First launch", "Change the theme and back", "The Display menu, the window dark, then light, then following the system again.")
 def _():
-    first = next(n for n in app.nodes() if any(t.startswith("Switch to ") for t in n.names)).names
-    name = next(t for t in first if t.startswith("Switch to "))
-    other = name.replace("dark", "?").replace("light", "dark").replace("?", "light")
-    app.click(name)
-    picture("After the first click")
-    app.click(other)
-    app.find(name)
+    app.click("Display")
+    app.click("Dark")
+    picture("Dark")
+    app.click("Light")
+    picture("Light")
+    app.click("System")
+    key("escape")
+    app.wait_gone("Show page count")
 
 
 # ---------------------------------------------------------------- Import
@@ -335,7 +336,7 @@ def _():
         app.click("Dismiss")
 
 
-@step("Import", "Import something that is already there", "The app asks before replacing Zipped Volume. The script keeps it once, then replaces it.")
+@step("Import", "Import something that is already there", "The app asks before replacing Zipped Volume. The script keeps it once (nothing new is imported), then replaces it.")
 def _():
     if "Ready to import" in app.text():
         app.click("Clear")
@@ -343,11 +344,12 @@ def _():
     marker = MANGA / "Zipped Volume/marker.txt"
     marker.write_text("old")
     app.click("Process files")
-    app.wait_for("Replace what's already in your library?")
+    app.wait_for("Some of this is already in your library")
     picture("The question")
     app.click("Keep existing")
-    app.wait_gone("Replace what's already in your library?")
+    app.wait_gone("Some of this is already in your library")
     check(marker.exists(), "'Keep existing' replaced the volume")
+    pick(sample["zip"])  # Keep existing finishes the import, which empties the list
     app.click("Process files")
     app.click("Replace")
     until(lambda: not marker.exists(), 15, "'Replace' did not replace the volume")
@@ -487,10 +489,10 @@ def _():
     app.wait_for("Local OCR runs on the CPU", 5)
 
 
-@step("Local OCR", "Cancel the running volume", "Long Volume is cancelled with its progress kept. 巻 1 starts and finishes.")
+@step("Local OCR", "Cancel the running volume", "Long Volume is cancelled and leaves the Activity list. 巻 1 starts and finishes.")
 def _():
     app.click("Cancel Long Volume")
-    app.wait_for("Cancelled. Progress is kept for next time.")
+    app.wait_gone("Cancel Long Volume")
     picture("Cancelled")
     app.wait_for("Finished 2 pages", 120)
     check((MANGA / "Sample Series/巻 1.mokuro").exists(), "巻 1 has no .mokuro file")
@@ -743,7 +745,7 @@ def recover() -> None:
         for _ in range(3):
             if panel_open():
                 key("escape")
-        for name in ("Close menu", "Cancel", "Keep existing", "Keep", "Close", "Skip for now", "Continue in background", "Clear"):
+        for name in ("Close menu", "Cancel", "Cancel import", "Keep", "Close", "Skip for now", "Continue in background", "Clear"):
             if running() and any(name in n.names and n.role in driver.CLICKABLE for n in app.nodes()):
                 app.click(name, seconds=1)
         app.find("Pick files", seconds=2)

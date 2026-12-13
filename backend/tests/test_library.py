@@ -1,3 +1,5 @@
+import json
+import pytest
 from pathlib import Path
 
 from PIL import Image
@@ -136,3 +138,220 @@ def test_volumes_made_by_the_fast_model_are_recognised(tmp_path):
     assert library.made_by_bokuno(folder)
     mokuro.write_text("not json")
     assert not library.made_by_bokuno(folder)
+
+
+def volume_with_output(manga: Path, rel: str, title_uuid: str = "t-old", engine: str | None = None) -> Path:
+    folder = manga / rel
+    png(folder / "1.png")
+    data = {"version": "0.4.0", "title": folder.parent.name, "title_uuid": title_uuid, "volume": folder.name,
+            "volume_uuid": "v-" + folder.name, "pages": [{"img_path": "1.png", "blocks": []}]}
+    if engine:
+        data["ocr_engine"] = {"id": engine}
+    (folder.parent / f"{folder.name}.mokuro").write_text(json.dumps(data, ensure_ascii=False))
+    (folder.parent / f"{folder.name}.html").write_text("old page")
+    for cache in library.CACHE_DIRS:
+        (folder.parent / cache / folder.name).mkdir(parents=True)
+        (folder.parent / cache / folder.name / "1.json").write_text("{}")
+    return folder
+
+
+def mokuro_of(path: Path) -> dict:
+    return json.loads(path.with_name(path.name + ".mokuro").read_text(encoding="utf-8"))
+
+
+def test_renaming_moves_everything_that_belongs_to_the_volume(tmp_path):
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "Series/Vol1")
+    result = library.move_volume(folder, manga, " 第1巻 ", "Series")
+    target = manga / "Series/第1巻"
+    assert result == {"path": str(target), "html": True}
+    assert tree(manga) == {"Series/第1巻/1.png", "Series/第1巻.mokuro"} | {f"Series/{c}/第1巻/1.json" for c in library.CACHE_DIRS}
+    data = mokuro_of(target)
+    assert (data["volume"], data["title"], data["title_uuid"], data["volume_uuid"]) == ("第1巻", "Series", "t-old", "v-Vol1")
+
+
+def test_moving_to_another_title_joins_its_series_and_removes_the_empty_one(tmp_path):
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "Old/Vol1")
+    volume_with_output(manga, "New/Vol2", title_uuid="t-new")
+    library.move_volume(folder, manga, "Vol1", "New")
+    assert not (manga / "Old").exists()
+    data = mokuro_of(manga / "New/Vol1")
+    assert (data["title"], data["title_uuid"], data["volume_uuid"]) == ("New", "t-new", "v-Vol1")
+
+    # A new title gets a new series id; no title makes a single volume, named after the library folder as mokuro does.
+    library.move_volume(manga / "New/Vol1", manga, "Vol1", "Brand new")
+    assert mokuro_of(manga / "Brand new/Vol1")["title_uuid"] not in ("t-old", "t-new")
+    library.move_volume(manga / "Brand new/Vol1", manga, "Vol1", None)
+    assert mokuro_of(manga / "Vol1")["title"] == "manga" and not (manga / "Brand new").exists()
+    assert (manga / "_ocr_cpt/Vol1/1.json").exists() and not (manga / "New/_ocr_cpt/Vol1").exists()
+
+
+def test_a_taken_name_asks_first_then_replaces(tmp_path):
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "S/A")
+    volume_with_output(manga, "S/B")
+    png(manga / "S/B/2.png")
+    result = library.move_volume(folder, manga, "B", "S")
+    assert result == {"conflict": {"path": str(manga / "S/B"), "name": "S/B", "files": 4, "ocrFiles": 2}}
+    assert (manga / "S/A").exists()
+
+    library.move_volume(folder, manga, "B", "S", overwrite=True)
+    assert tree(manga / "S/B") == {"1.png"} and mokuro_of(manga / "S/B")["volume_uuid"] == "v-A"
+    assert not (manga / "S/A").exists() and not (manga / "S/_ocr_cpt/A").exists()
+
+
+def test_a_volume_without_ocr_moves_too(tmp_path):
+    manga = tmp_path / "manga"
+    png(manga / "Solo/1.png")
+    assert library.move_volume(manga / "Solo", manga, "Solo", "Series") == {"path": str(manga / "Series/Solo"), "html": False}
+    assert tree(manga) == {"Series/Solo/1.png"}
+
+
+def test_moves_that_would_break_the_layout_are_refused(tmp_path):
+    import pytest
+
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "S/A")
+    png(manga / "Single/1.png")
+    png(manga / "Parent/1.png")
+    png(manga / "Parent/Child/1.png")
+    for name, title, message in [
+        ("a/b", "S", "can't be"),
+        ("A.", "S", "can't be"),
+        ("_ocr_cpt", "S", "can't be"),
+        ("A", "Single", "is a volume, not a title"),
+        ("S", None, "is a title folder"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            library.move_volume(folder, manga, name, title)
+    with pytest.raises(ValueError, match="holds other volumes"):
+        library.move_volume(manga / "Parent", manga, "Other", None)
+    assert (manga / "S/A/1.png").exists() and library.move_volume(folder, manga, "A", "S") == {"path": str(folder), "html": False}
+
+
+def test_removing_ocr_keeps_the_images(tmp_path):
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "S/A")
+    volume_with_output(manga, "S/B")
+    assert library.describe_volume(folder, manga)["hasOcrPages"]
+    library.remove_ocr(folder, manga)
+    assert tree(manga / "S") == {"A/1.png", "B/1.png", "B.mokuro", "B.html"} | {f"{c}/B/1.json" for c in library.CACHE_DIRS}
+    described = library.describe_volume(folder, manga)
+    assert not (described["hasMokuro"] or described["hasHtml"] or described["hasOcrPages"])
+
+    library.remove_ocr(manga / "S/B", manga)  # the last one: the emptied cache folders go too
+    assert tree(manga) == {"S/A/1.png", "S/B/1.png"} and sorted(p.name for p in (manga / "S").iterdir()) == ["A", "B"]
+
+
+def test_numbering_volumes_with_swaps(tmp_path):
+    import pytest
+
+    manga = tmp_path / "manga"
+    a = volume_with_output(manga, "S/Volume 2")
+    b = volume_with_output(manga, "S/Volume 1")
+    c = volume_with_output(manga, "S/extra")
+    results = library.rename_many(manga, [(a, "Volume 1"), (b, "Volume 2"), (c, "Volume 3")])
+    assert [Path(r["path"]).name for r in results] == ["Volume 1", "Volume 2", "Volume 3"]
+    assert all(r["html"] for r in results)
+    assert mokuro_of(manga / "S/Volume 1")["volume_uuid"] == "v-Volume 2"
+    assert mokuro_of(manga / "S/Volume 3")["volume"] == "Volume 3"
+    assert not [p for p in manga.rglob("*") if "mm-renaming" in p.name]
+    assert {p.name for p in (manga / "S/_ocr_cpt").iterdir()} == {"Volume 1", "Volume 2", "Volume 3"}
+
+    other = volume_with_output(manga, "S/Other")
+    with pytest.raises(ValueError, match="already exists"):
+        library.rename_many(manga, [(other, "Volume 3")])
+    with pytest.raises(ValueError, match="same name"):
+        library.rename_many(manga, [(manga / "S/Volume 1", "X"), (manga / "S/Volume 2", "X")])
+    single = volume_with_output(manga, "Single")
+    with pytest.raises(ValueError, match="one title"):
+        library.rename_many(manga, [(other, "A"), (single, "B")])
+    assert (manga / "S/Other").exists() and (manga / "S/Volume 1").exists()
+
+
+def test_info_tells_which_model_made_the_text(tmp_path):
+    manga = tmp_path / "manga"
+    png(manga / "V/1.png")
+    folder = manga / "V"
+    assert library.ocr_made_by(folder) is None
+    stamps = [
+        ({"version": "0.4.0", "ocr_engine": {"id": "mokuro-cpt", "generator": "mokuro 0.4.0", "model": "muscgab/manga-ocr-base-CPT-flex", "model_revision": "9cc15742f8dc"}},
+         {"model": "Best", "detail": "muscgab/manga-ocr-base-CPT-flex (9cc1574), mokuro 0.4.0"}),
+        ({"version": "0.1.0", "ocr_engine": {"id": "bokuno", "generator": "bokuno 0.1.0", "model": "Kellenok/PP-OCRv6_manga", "model_version": "v0.3", "model_revision": "d65838996a00"}},
+         {"model": "Fast", "detail": "Kellenok/PP-OCRv6_manga v0.3 (d658389), bokuno 0.1.0"}),
+        ({"version": "0.2.2"}, {"model": "mokuro", "detail": "mokuro 0.2.2 with manga-ocr-base"}),
+    ]
+    for data, expected in stamps:
+        (manga / "V.mokuro").write_text(json.dumps({**data, "pages": []}))
+        assert library.ocr_made_by(folder) == expected
+
+
+def test_a_finished_volume_keeps_only_its_own_models_pages(tmp_path):
+    manga = tmp_path / "manga"
+    folder = volume_with_output(manga, "S/A")
+    volume_with_output(manga, "S/B")
+    library.drop_other_caches(folder, "fast")
+    assert [c for c in library.CACHE_DIRS if (manga / "S" / c / "A").exists()] == ["_ocr_bokuno"]
+    assert all((manga / "S" / c / "B").exists() for c in library.CACHE_DIRS)  # other volumes untouched
+
+    lone = volume_with_output(manga, "Lone")
+    library.drop_other_caches(lone, "legacy")
+    assert sorted(p.name for p in manga.iterdir() if p.name.startswith("_ocr")) == ["_ocr_cpt"]
+
+
+@pytest.mark.parametrize("viewer", ["mokuro", "bokuno"])
+def test_a_renamed_volume_keeps_a_working_page(tmp_path, viewer):
+    import subprocess
+    import sys
+    from urllib.parse import quote
+
+    manga = tmp_path / "manga"
+    folder = manga / "S/Vol 1"
+    png(folder / "001.png")
+    block = {"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [[[1, 2], [3, 2], [3, 9], [1, 9]]], "lines": ["テスト"]}
+    page = {"version": "0.4.0", "img_width": 800, "img_height": 1200, "blocks": [block], "img_path": "001.png"}
+    data = {"version": "0.4.0", "title": "S", "title_uuid": "t", "volume": "Vol 1", "volume_uuid": "v", "pages": [page]}
+    if viewer == "bokuno":
+        data["ocr_engine"] = {"id": "bokuno"}
+    (manga / "S/Vol 1.mokuro").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    if viewer == "bokuno":
+        library.write_bokuno_html(folder)
+    else:
+        backend = Path(library.__file__).parents[1]
+        subprocess.run([sys.executable, "-m", "mokuro_backend.finish", "--html", str(folder)], cwd=backend, check=True)
+    before = (manga / "S/Vol 1.html").read_text(encoding="utf-8")
+    assert quote("Vol 1") + "/001.png" in before
+
+    library.move_volume(folder, manga, "第2巻 新", "S")
+
+    after = (manga / "S/第2巻 新.html").read_text(encoding="utf-8")
+    assert quote("第2巻 新") + "/001.png" in after and quote("Vol 1") + "/" not in after
+    assert "<title>第2巻 新" in after and "テスト" in after
+    assert not (manga / "S/Vol 1.html").exists()
+    assert len(after) - len(before) == (len(quote("第2巻 新")) - len(quote("Vol 1"))) * before.count(quote("Vol 1") + "/") + (len("第2巻 新") - len("Vol 1"))
+
+
+def test_the_mokuro_header_is_patched_without_touching_the_pages(tmp_path):
+    path = tmp_path / "v.mokuro"
+    pages = [{"img_path": "1.png", "blocks": [{"lines": ['"title": "fake"']}]}]
+    original = {"version": "0.4.0", "title": 'Old "S"', "title_uuid": "t", "volume": "v", "volume_uuid": "u", "pages": pages}
+    path.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+    library._patch_mokuro(path, {"title": 'New "シリーズ" \\ 2', "volume": "第1巻", "title_uuid": "t2"})
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {**original, "title": 'New "シリーズ" \\ 2', "volume": "第1巻", "title_uuid": "t2"}
+    assert path.read_text(encoding="utf-8").endswith(json.dumps({"pages": pages}, ensure_ascii=False)[1:])
+
+    # A field the header doesn't have yet: the whole file is written again, with it added.
+    path.write_text(json.dumps({"version": "0.2.2", "title": "S", "volume": "v", "pages": pages}), encoding="utf-8")
+    library._patch_mokuro(path, {"title_uuid": "t3"})
+    assert json.loads(path.read_text(encoding="utf-8"))["title_uuid"] == "t3"
+
+
+def test_the_scan_skips_page_caches_but_finds_every_volume(tmp_path):
+    manga = tmp_path / "manga"
+    png(manga / "S/V/1.png")
+    png(manga / "Solo/1.png")
+    png(manga / "_ocr_cpt/S/fake.png")  # never a volume
+    (manga / "S/_ocr/V").mkdir(parents=True)
+    assert sorted(v["path"] for v in library.scan(manga)) == [str(manga / "S/V"), str(manga / "Solo")]

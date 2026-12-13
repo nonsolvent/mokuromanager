@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from .colab import Cancelled, Colab, ColabError
-from .library import finish_bokuno_volume, mokuro_path
+from .library import drop_other_caches, finish_bokuno_volume, mokuro_path
 from .models import fast_model_ready, models_ready
 from .processes import kill_tree, new_group
 
@@ -20,7 +20,7 @@ from .processes import kill_tree, new_group
 IDLE_SECONDS = 300
 ACTIVE_STATES = ("queued", "starting", "installing", "uploading", "loading", "running", "rendering")
 TARGETS = ("local", "colab")
-# legacy: mokuro (manga-ocr). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+# legacy: our mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
 ENGINES = ("legacy", "fast")
 MACHINES = ("gpu", "cpu")  # Colab machines; the Legacy model only runs on the GPU
 WORKER_MODULES = {"legacy": "mokuro_backend.ocr_worker", "fast": "mokuro_backend.fast_worker"}
@@ -111,6 +111,18 @@ class OcrService:
                     kill_tree(self.worker)
         self._publish(job)
 
+    def cancel_all(self) -> None:
+        """The waiting jobs first, so none of them starts when the running one stops."""
+        with self.condition:
+            waiting = [j for j in self.jobs if j.state == "queued"]
+            for job in waiting:
+                job.state = "cancelled"
+            running = next((j for j in self.jobs if j.state in ACTIVE_STATES), None)
+        for job in waiting:
+            self._publish(job)
+        if running:
+            self.cancel(running.path)
+
     def dismiss(self, path: str) -> None:
         with self.condition:
             self.jobs = [j for j in self.jobs if j.path != path or j.state in ACTIVE_STATES]
@@ -156,7 +168,7 @@ class OcrService:
     def _start_worker(self, engine: str, workers: int = 1) -> subprocess.Popen:
         python = self.pythons[engine]
         if python is None or not Path(python).exists():
-            raise OSError(f"the {'Fast' if engine == 'fast' else 'Legacy'} model isn't installed ({python})")
+            raise OSError(f"the {'Fast' if engine == 'fast' else 'Best'} model isn't installed ({python})")
         env = dict(os.environ)
         if (fast_model_ready() if engine == "fast" else models_ready()):
             # Skips Hugging Face's network checks when loading.
@@ -204,6 +216,11 @@ class OcrService:
                 # This thread runs every job, so it has to survive.
                 traceback.print_exc()
                 self._finish_crashed(job, f"{type(e).__name__}: {e}")
+            if job.state == "done":
+                try:
+                    drop_other_caches(Path(job.path), job.engine)
+                except OSError:
+                    traceback.print_exc()  # only leftovers; the volume itself is finished
             self._publish(job)
             self.on_finished()
             # A healthy machine stays on for the next volume until the app closes.

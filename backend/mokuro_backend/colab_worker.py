@@ -1,4 +1,4 @@
-"""Runs on the Colab machine, next to copies of ocr_engine.py and protocol.py.
+"""Runs on the Colab machine, next to a copy of protocol.py. Our mokuro fork comes with the packages.
 
 Reads every image in a folder and sends each finished page back as a JSON line,
 so the app can save it straight away. It is never imported by the app itself.
@@ -56,11 +56,10 @@ def run(channel: Channel) -> None:
         channel.event("failed", error="Colab gave us a machine without a working GPU")
         return
 
-    from mokuro.manga_page_ocr import InvalidImage
-    from mokuro.utils import NumpyEncoder
-    from ocr_engine import BatchedPageOcr
+    from mokuro.manga_page_ocr import MangaPageOcr
+    from mokuro.utils import InvalidImage, NumpyEncoder
 
-    ocr = BatchedPageOcr()
+    ocr = MangaPageOcr()
     channel.event("ready")
     for path in sorted(Path(sys.argv[1]).iterdir()):
         try:
@@ -68,7 +67,7 @@ def run(channel: Channel) -> None:
         except InvalidImage as e:
             channel.event("invalid", page=path.stem, error=str(e))
             return
-        # The same text mokuro.utils.dump_json would write.
+        # The same text mokuro.utils.dump_json would write, stamped with the model like the fork's own pages.
         channel.event("page", page=path.stem, text=json.dumps(result, ensure_ascii=False, cls=NumpyEncoder))
     channel.event("done")
 

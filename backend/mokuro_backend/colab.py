@@ -1,8 +1,8 @@
 """Runs OCR on a free Google Colab GPU through Google's official `colab` CLI.
 
 The CLI needs Python 3.12, so it has its own environment and is only ever run as
-a subprocess. Colab produces the per-page files: in mokuro's _ocr cache for the Legacy
-model, in bokuno's _ocr_bokuno for the Fast one. finish.py (Legacy) or bokuno
+a subprocess. Colab produces the per-page files: in our mokuro fork's _ocr_cpt cache for the
+Legacy model, in bokuno's _ocr_bokuno for the Fast one. finish.py (Legacy) or bokuno
 (Fast) then builds the .mokuro and .html from them on this computer.
 
 A machine is set up for one kind of job: (engine, machine), where machine is "gpu" (a T4) or
@@ -46,11 +46,11 @@ COMMAND_SECONDS = 600
 # What each engine needs on the machine besides its packages (the Fast list brings bokuno from GitHub).
 # colab_fast_worker reuses colab_worker's plumbing.
 REMOTE_FILES = {
-    "legacy": ("colab_worker.py", "ocr_engine.py", "protocol.py"),
+    "legacy": ("colab_worker.py", "protocol.py"),
     "fast": ("colab_fast_worker.py", "colab_worker.py", "protocol.py"),
 }
 WORKER = {"legacy": "colab_worker.py", "fast": "colab_fast_worker.py"}
-CACHE_DIR = {"legacy": "_ocr", "fast": "_ocr_bokuno"}
+CACHE_DIR = {"legacy": "_ocr_cpt", "fast": "_ocr_bokuno"}
 
 
 def requirements_for(engine: str, machine: str) -> str:
@@ -171,11 +171,12 @@ def is_cached(folder: Path, page: Path, engine: str = "legacy") -> bool:
         data = json.loads(cache_path(folder, page, engine).read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return False
-    if engine == "legacy":
-        return True
-    # As bokuno decides when resuming: only pages of the same model version count.
+    # As the fork and bokuno decide when resuming: only pages of the same model version count.
+    engine_id, revision = (
+        (models.LEGACY_ENGINE_ID, models.LEGACY_REVISION) if engine == "legacy" else ("bokuno", models.FAST_REVISION)
+    )
     stamp = data.get("ocr_engine") if isinstance(data, dict) else None
-    return isinstance(stamp, dict) and stamp.get("id") == "bokuno" and stamp.get("model_revision") == models.FAST_REVISION
+    return isinstance(stamp, dict) and stamp.get("id") == engine_id and stamp.get("model_revision") == revision
 
 
 def save_page(folder: Path, page: Path, text: str, engine: str = "legacy") -> None:
@@ -238,6 +239,7 @@ class Colab:
         self.kind: tuple[str, str] | None = None  # (engine, machine) the machine is set up for
         self.ready = False
         self.broken = False
+        self.watchers: dict[str, subprocess.Popen] = {}  # per running machine: the process that stops it if the app dies
         self.process: subprocess.Popen | None = None
         self.interruptible = True
         self.cancelled = False
@@ -377,16 +379,30 @@ class Colab:
                     stdin=subprocess.PIPE if code else subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", **new_group(),
                 )
-            # exec has its own silence limit; everything else is bounded here.
+            # Commands are bounded here: exec by silence (the machine sends a heartbeat every 5 s), the
+            # others by time. exec's own --timeout isn't enough: the CLI was seen to lose its connection
+            # and then wait forever without printing anything.
             timed_out = threading.Event()
+            silent = threading.Event()
+            finished = threading.Event()
+            last_line = [time.monotonic()]
 
             def give_up() -> None:
                 timed_out.set()
                 kill_tree(process)
 
+            def watch_silence() -> None:
+                while not finished.wait(1):
+                    if time.monotonic() - last_line[0] > SILENCE_SECONDS:
+                        silent.set()
+                        kill_tree(process)
+                        return
+
             timer = threading.Timer(COMMAND_SECONDS, give_up) if code is None else None
             if timer:
                 timer.start()
+            else:
+                threading.Thread(target=watch_silence, daemon=True).start()
             output = ""
             try:
                 if code:
@@ -396,6 +412,7 @@ class Colab:
                     except BrokenPipeError:
                         pass  # it exited early; the exit code below says why
                 for line in process.stdout:
+                    last_line[0] = time.monotonic()
                     if line.startswith('{"event"'):
                         self._on_event(json.loads(line), on_event)
                     else:
@@ -408,6 +425,7 @@ class Colab:
                     kill_tree(process)
                 raise
             finally:
+                finished.set()
                 if timer:
                     timer.cancel()
                 process.wait()
@@ -419,6 +437,10 @@ class Colab:
                     log.write(f"$ colab {args[0]} (exit {process.returncode})\n{output}\n")
         if self.cancelled:
             raise Cancelled
+        if silent.is_set():
+            error = ColabError("Lost the connection to Colab")
+            self.log(f"Failed: {error} (nothing arrived for {SILENCE_SECONDS // 60} minutes)")
+            raise error
         if process.returncode != 0:
             if SIGN_IN_PROMPT in output:
                 self.email = None
@@ -460,8 +482,8 @@ class Colab:
         self.session = f"mokuro-{uuid.uuid4().hex[:8]}"
         accelerator = ["--gpu", GPU] if machine == "gpu" else []  # no flag: a CPU machine
         self._command("new", "-s", self.session, *accelerator, interruptible=False)
-        # Stops the machine even if this process is killed or crashes.
-        self._stop_detached(self.session, os.getpid())
+        # Stops the machine even if this process is killed or crashes. Ended when the machine is stopped.
+        self.watchers[self.session] = self._stop_detached(self.session, os.getpid())
         self.emit("colab.machine", on=True)
         on_state("installing")
         self.log("Machine started. " + ("Installing mokuro" if engine == "legacy" else "Installing the Fast model"))
@@ -591,11 +613,15 @@ class Colab:
                 "You can end it at colab.research.google.com under Runtime > Manage sessions."
             )
         self.log("Machine shut down")
+        watcher = self.watchers.pop(session, None)
+        if watcher:
+            kill_tree(watcher)
+            watcher.wait()
         # The CLI records everything it ran, including the OCR text.
         (self.home / ".config/colab-cli/history" / f"{session}.jsonl").unlink(missing_ok=True)
         return None
 
-    def _stop_detached(self, session: str, after_pid: int | None = None) -> None:
+    def _stop_detached(self, session: str, after_pid: int | None = None) -> subprocess.Popen:
         """Stop a machine from a process that outlives the app."""
         if WINDOWS:
             # Not the Colab tool's own Python: Windows couldn't update or remove that folder while it waits.
@@ -604,7 +630,7 @@ class Colab:
         else:
             command = ["/bin/sh", "-c", STOP_SCRIPT, "sh"]
             options = {"start_new_session": True}
-        subprocess.Popen(
+        return subprocess.Popen(
             [*command, str(after_pid or ""), str(self.cli), session], env=self._env(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options,
         )

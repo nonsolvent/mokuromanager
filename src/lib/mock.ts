@@ -27,6 +27,7 @@ const volumes = titles.map(([title, name, pages, done], i) => ({
   pages,
   hasMokuro: done,
   hasHtml: done,
+  hasOcrPages: done,
 }));
 
 export function mockTransport(): Transport {
@@ -78,7 +79,10 @@ export function mockTransport(): Transport {
     "colab.submitCode": () => { signedIn = true; return { email: "you@example.com" }; },
     "colab.disconnect": () => { signedIn = false; },
     "import.prepare": () => ({ importId: "x", errors: [], conflicts: scenario === "conflict" ? [{ path: "/m", name: "よつばと!", files: 412, ocrFiles: 4 }] : [] }),
-    "import.apply": () => ({ errors: [] }),
+    "import.apply": ({ keepExisting }) => {
+      calls.push(`import.apply keepExisting=${!!keepExisting}`);
+      return { errors: [], volumes: [] };
+    },
     "import.discard": () => null,
     "ocr.enqueue": ({ path, target, engine, machine, workers }) => {
       calls.push(`enqueue ${path} ${target} ${engine} ${machine} ${workers}`);
@@ -88,6 +92,42 @@ export function mockTransport(): Transport {
     "volume.read": ({ path }) => { calls.push(`read ${path}`); },
     "volume.openInReader": ({ path }) => { calls.push(`openInReader ${path}`); },
     "volume.export": ({ path, savePath }) => { calls.push(`export ${path} -> ${savePath}`); },
+    "library.move": ({ path, name, title }) => {
+      const v = volumes.find((v) => v.path === path)!;
+      const target = `/manga/${title ?? ""}/${name}`;
+      const taken = volumes.find((o) => o.path === target && o !== v);
+      if (taken) return { conflict: { path: target, name: title ? `${title}/${name}` : name, files: taken.pages, ocrFiles: taken.hasMokuro ? 2 : 0 } };
+      Object.assign(v, { path: target, name, title: title || null });
+      return { path: target };
+    },
+    "library.moveMany": ({ moves }) =>
+      moves.map(({ path, name, title }: { path: string; name: string; title: string | null }) => {
+        const v = volumes.find((v) => v.path === path)!;
+        const target = `/manga/${title ?? ""}/${name}`;
+        if (volumes.some((o) => o.path === target && o !== v)) return { conflict: { path: target, name: title ? `${title}/${name}` : name, files: 1, ocrFiles: 0 } };
+        Object.assign(v, { path: target, name, title: title || null });
+        return { path: target };
+      }),
+    "library.renameMany": ({ renames }) => {
+      for (const { path, name } of renames) {
+        const v = volumes.find((v) => v.path === path)!;
+        Object.assign(v, { name, path: `/manga/${v.title ?? ""}/${name}` });
+      }
+      return renames.map((r: { name: string }) => r.name);
+    },
+    "volume.ocrInfo": ({ path }) => {
+      const v = volumes.find((v) => v.path === path)!;
+      return v.hasMokuro ? { model: "Best", detail: "muscgab/manga-ocr-base-CPT-flex (9cc1574), mokuro 0.4.0" } : null;
+    },
+    "ocr.cancel": ({ path }) => {
+      event("job.updated", job(volumes.findIndex((v) => v.path === path), "cancelled", 0, 0));
+    },
+    "ocr.cancelAll": () => {
+      calls.push("cancelAll");
+    },
+    "volume.removeOcr": ({ path }) => {
+      Object.assign(volumes.find((v) => v.path === path)!, { hasMokuro: false, hasHtml: false, hasOcrPages: false });
+    },
     "volume.exclude": ({ path }) => {
       const index = volumes.findIndex((v) => v.path === path);
       if (index >= 0) volumes.splice(index, 1);

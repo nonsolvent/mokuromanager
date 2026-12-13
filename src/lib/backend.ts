@@ -90,11 +90,12 @@ export async function pickFiles(): Promise<string[]> {
   return ((await open({ multiple: true, title: "Pick files" })) as string[] | null) ?? [];
 }
 
-export async function pickFolder(title = "Pick a folder"): Promise<string[]> {
+/** multiple: several folders at once (Ctrl or Shift in the system's dialog). */
+export async function pickFolder(title = "Pick a folder", multiple = false): Promise<string[]> {
   if (!isTauri) return [];
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const folder = (await open({ directory: true, title })) as string | null;
-  return folder ? [folder] : [];
+  const picked = (await open({ directory: true, multiple, title })) as string | string[] | null;
+  return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
 }
 
 export async function pickSavePath(name: string): Promise<string | null> {

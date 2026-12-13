@@ -46,6 +46,9 @@ elif command == "whoami":
 elif command == "exec":
     code = sys.stdin.read()
     compile(code, "remote", "exec")
+    if mode == "silent":  # seen with the real CLI: it loses the connection, then waits without a word
+        print("RuntimeError: Connection was lost.", file=sys.stderr, flush=True)
+        time.sleep(60)
     if "parts" in code:
         print("[colab] some banner")
         emit = lambda event, **data: print(json.dumps(dict(event=event, data=data)), flush=True)
@@ -57,7 +60,10 @@ elif command == "exec":
         worker, worker_args = found.group(2), eval(found.group(3))
         with (root / "workers").open("a") as f:
             f.write(worker + " " + " ".join(worker_args) + "\\n")
-        stamp = dict(id="bokuno", model_revision={revision!r}) if worker == "colab_fast_worker.py" else None
+        stamp = (
+            dict(id="bokuno", model_revision={revision!r}) if worker == "colab_fast_worker.py"
+            else dict(id="mokuro-cpt", model_revision={legacy_revision!r})
+        )
         for part in eval(found.group(1)):
             for name in sorted(zipfile.ZipFile(root / "remote" / part).namelist()):
                 if mode == "hang":
@@ -67,9 +73,7 @@ elif command == "exec":
                     sys.exit(0)
                 if mode == "drop" and count == 1:
                     sys.exit("Connection was lost.")
-                page = dict(blocks=[], name=name)
-                if stamp:
-                    page["ocr_engine"] = stamp
+                page = dict(blocks=[], name=name, ocr_engine=stamp)
                 emit("page", page=Path(name).stem, text=json.dumps(page))
                 count += 1
         emit("done")
@@ -86,7 +90,9 @@ def fake(tmp_path):
     root = tmp_path / "fake"
     (root / "remote").mkdir(parents=True)
     cli = root / "colab"
-    cli.write_text(FAKE_CLI.format(python=sys.executable, root=str(root), revision=models.FAST_REVISION))
+    cli.write_text(FAKE_CLI.format(
+        python=sys.executable, root=str(root), revision=models.FAST_REVISION, legacy_revision=models.LEGACY_REVISION
+    ))
     cli.chmod(0o755)
     state = tmp_path / "state"
     state.mkdir()
@@ -124,18 +130,26 @@ def test_page_selection_matches_mokuro(volume):
     assert [str(p) for p in colab_module.page_paths(volume)] == expected[:-1]
 
 
-def test_pages_land_in_mokuros_cache_and_finished_ones_are_not_uploaded(fake, volume, monkeypatch):
+def test_pages_land_in_the_forks_cache_and_finished_ones_are_not_uploaded(fake, volume, monkeypatch):
     monkeypatch.setattr(colab_module, "PART_BYTES", 150)
-    cache = volume.parent / "_ocr" / volume.name
+    cache = volume.parent / "_ocr_cpt" / volume.name
     cache.mkdir(parents=True)
-    (cache / "1.json").write_text('{"blocks": ["kept"]}')
+    kept = {"blocks": ["kept"], "ocr_engine": {"id": "mokuro-cpt", "model_revision": models.LEGACY_REVISION}}
+    (cache / "1.json").write_text(json.dumps(kept))
     (cache / "2.json").write_text('{"blo')  # half-written
+    (cache / "10.json").write_text('{"blocks": ["manga-ocr-base"]}')  # from mokuro 0.2.2 or another revision
+    old = volume.parent / "_ocr" / volume.name  # mokuro 0.2.2's cache is never used
+    old.mkdir(parents=True)
+    (old / "extra").mkdir()
+    (old / "extra/1.json").write_text('{"blocks": ["old"]}')
 
     states, pages = process(fake, volume)
 
     assert states == ["starting", "installing", "uploading", "loading", "running"]
     assert pages == [(1, 4), (2, 4), (3, 4), (4, 4)]
-    assert json.loads((cache / "1.json").read_text()) == {"blocks": ["kept"]}
+    assert json.loads((cache / "1.json").read_text()) == kept
+    assert json.loads((cache / "10.json").read_text())["ocr_engine"]["model_revision"] == models.LEGACY_REVISION
+    assert json.loads((old / "extra/1.json").read_text()) == {"blocks": ["old"]}
     assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*") if p.is_file()) == [
         "1.json", "10.json", "2.json", "extra/1.json",
     ]
@@ -189,9 +203,28 @@ def test_lost_connection_keeps_finished_pages(fake, volume):
     (fake.fake / "mode").write_text("drop")
     with pytest.raises(ColabError, match="Connection was lost"):
         process(fake, volume)
-    assert len(list((volume.parent / "_ocr").rglob("*.json"))) == 1
+    assert len(list((volume.parent / "_ocr_cpt").rglob("*.json"))) == 1
     fake.release(keep=True)  # a broken machine is never kept
     assert fake.calls()[-1] == "stop"
+
+
+def test_a_silent_command_is_given_up_and_its_machine_replaced(fake, volume, monkeypatch):
+    monkeypatch.setattr(colab_module, "SILENCE_SECONDS", 2)
+    (fake.fake / "mode").write_text("silent")
+    started = time.monotonic()
+    with pytest.raises(ColabError, match="Lost the connection to Colab"):
+        process(fake, volume)
+    assert time.monotonic() - started < 30 and fake.process is None
+    assert fake.release(keep=True) is None  # a broken machine is never kept
+    assert fake.calls()[-1] == "stop" and fake.session is None
+
+
+def test_stopping_a_machine_ends_its_stop_watcher(fake, volume):
+    process(fake, volume)
+    watcher = fake.watchers[fake.session]
+    assert watcher.poll() is None  # waits for the app to end
+    fake.release(keep=False)
+    assert fake.watchers == {} and watcher.poll() is not None
 
 
 def test_clear_messages(fake, volume):
@@ -260,11 +293,12 @@ def test_remote_code_streams_output_and_heartbeats(tmp_path):
     (tmp_path / "torch.py").write_text("class cuda:\n    is_available = staticmethod(lambda: True)\n")
     (tmp_path / "mokuro").mkdir()
     (tmp_path / "mokuro/__init__.py").write_text("")
-    (tmp_path / "mokuro/manga_page_ocr.py").write_text("class InvalidImage(Exception): pass\n")
-    (tmp_path / "mokuro/utils.py").write_text("from json import JSONEncoder as NumpyEncoder\n")
-    (tmp_path / "ocr_engine.py").write_text(
+    (tmp_path / "mokuro/utils.py").write_text(
+        "from json import JSONEncoder as NumpyEncoder\nclass InvalidImage(Exception): pass\n"
+    )
+    (tmp_path / "mokuro/manga_page_ocr.py").write_text(
         "import time\n"
-        "class BatchedPageOcr:\n"
+        "class MangaPageOcr:\n"
         "    def __init__(self): print('loading model', flush=True); time.sleep(0.3)\n"
         "    def __call__(self, path):\n"
         "        if path.stem == '000001': raise RuntimeError('out of memory')\n"
@@ -402,7 +436,7 @@ def test_fast_model_on_a_cpu_machine(fake, volume):
     assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*.json")) == [
         "1.json", "10.json", "2.json", "extra/1.json",
     ]
-    assert not (volume.parent / "_ocr").exists()  # mokuro's cache stays untouched
+    assert not (volume.parent / "_ocr_cpt").exists()  # the Legacy model's cache stays untouched
     assert "free CPU machine" in "\n".join(fake.logs())
 
 
@@ -527,3 +561,31 @@ def test_the_fast_colab_worker_reads_every_page(tmp_path, workers):
     assert messages[-1]["event"] == "done"
     assert all(p["ocr_engine"]["id"] == "bokuno" and p["blocks"] for p in pages.values())
     assert pages["000000"]["blocks"] == pages["000002"]["blocks"]  # same page, same text, whichever worker read it
+
+
+def test_cancel_all_stops_the_running_job_and_starts_no_other(service, volume, tmp_path):
+    (service.colab.fake / "mode").write_text("hang")
+    others = []
+    for name in ("B", "C"):
+        other = tmp_path / "manga" / name
+        other.mkdir()
+        (other / "1.png").write_bytes(b"x")
+        others.append(other)
+    for folder in (volume, *others):
+        service.enqueue(folder, "colab")
+    wait_for(lambda: service.snapshot()[0]["state"] == "running" and service.colab.process)
+    service.cancel_all()
+    wait_for(lambda: all(j["state"] == "cancelled" for j in service.snapshot()))
+    time.sleep(0.5)
+    assert all(j["state"] == "cancelled" for j in service.snapshot()) and service.finished == []
+
+
+def test_finishing_a_volume_drops_other_models_leftover_pages(service, volume):
+    for cache in ("_ocr", "_ocr_bokuno"):
+        (volume.parent / cache / volume.name).mkdir(parents=True)
+        (volume.parent / cache / volume.name / "1.json").write_text("{}")
+    service.enqueue(volume, "colab")
+    wait_for(lambda: service.snapshot()[0]["state"] == "done")
+    assert not (volume.parent / "_ocr").exists() and not (volume.parent / "_ocr_bokuno").exists()
+    assert (volume.parent / "_ocr_cpt" / volume.name).is_dir()
+    service.release_colab()

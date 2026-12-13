@@ -28,7 +28,7 @@ PYTORCH_CUDA = "https://download.pytorch.org/whl/cu128"
 MIN_NVIDIA_DRIVER = 525  # the oldest that runs CUDA 12
 MIN_NVIDIA_DRIVER_FAST = 580  # the Fast model's ONNX Runtime uses CUDA 13
 
-CHECK_DICTIONARY = "import fugashi; fugashi.Tagger()"  # manga-ocr needs it, and only opens it when OCR starts
+CHECK_LEGACY = "import torch, torchvision, cv2, jaconv, manga_ocr_cpt.model, mokuro.manga_page_ocr"
 # The Fast model's check also downloads its model files (23 MB), so an installed Fast env has them.
 CHECK_FAST = "import cv2, onnxruntime, pyclipper, bokuno.page; from bokuno import models; paths = models.model_paths()"
 
@@ -37,11 +37,11 @@ VARIANTS = {
     "cpu": (
         "local", "3.11",
         [("cpu-torch", ["--index-url", PYTORCH_CPU]), ("cpu", [])],
-        f"import torch, torchvision, cv2, mokuro; {CHECK_DICTIONARY}", 5,
+        CHECK_LEGACY, 5,
     ),
     "cuda": (
         "local", "3.11", [("cuda", [])],
-        f"import torch, torchvision, cv2, mokuro; {CHECK_DICTIONARY}; torch.zeros(1).cuda()", 18,
+        f"{CHECK_LEGACY}; torch.zeros(1).cuda()", 18,
     ),
     "colab": ("colab", "3.12", [("colab-cli", [])], "import colab_cli.cli", 1),
     # The Fast model: bokuno on ONNX Runtime. The lists pin bokuno to a commit of its GitHub repo.
@@ -252,6 +252,7 @@ class Installer:
                 self.ocr.stop_idle_worker("legacy")
                 models.DETECTOR_PATH.unlink(missing_ok=True)
                 shutil.rmtree(models.legacy_repo_dir(), ignore_errors=True)
+                shutil.rmtree(models.repo_dir(models.OLD_LEGACY_REPO), ignore_errors=True)
             self._discard(self.envs / VARIANTS[VARIANT_FOR[part]][0])
         finally:
             self.working = None

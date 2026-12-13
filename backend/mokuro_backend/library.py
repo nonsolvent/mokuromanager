@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import io
 import json
+import os
+import re
 import shutil
+import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from natsort import natsorted, ns
 from PIL import Image
@@ -45,6 +50,8 @@ def describe_volume(folder: Path, manga_dir: Path) -> dict | None:
         "pages": sum(p.suffix.lower() in PAGE_EXTS for p in images),
         "hasMokuro": mokuro_path(folder).exists(),
         "hasHtml": html_path(folder).exists(),
+        # Saved OCR pages, also of a volume that was cancelled halfway.
+        "hasOcrPages": any((folder.parent / cache / folder.name).is_dir() for cache in CACHE_DIRS),
     }
 
 
@@ -52,8 +59,11 @@ def scan(manga_dir: Path) -> list[dict]:
     if not manga_dir.is_dir():
         return []
     volumes = []
-    for folder in manga_dir.rglob("*"):
-        if folder.is_dir():
+    for root, dirs, _ in os.walk(manga_dir):
+        # The page caches hold one file per page and never a volume: walking them doubled the time.
+        dirs[:] = [d for d in dirs if d not in CACHE_DIRS]
+        folder = Path(root)
+        if folder != manga_dir:
             volume = describe_volume(folder, manga_dir)
             if volume:
                 volumes.append(volume)
@@ -62,7 +72,8 @@ def scan(manga_dir: Path) -> list[dict]:
 
 def thumbnail_data_url(cover: Path, cache_dir: Path) -> str:
     stat = cover.stat()
-    key = hashlib.sha1(f"{cover}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()
+    # By the file itself, not its folder: a renamed or moved volume keeps its thumbnail.
+    key = hashlib.sha1(f"{cover.name}|{stat.st_mtime_ns}|{stat.st_size}".encode()).hexdigest()
     cached = cache_dir / f"{key}.webp"
     if cached.is_file():
         data = cached.read_bytes()
@@ -87,7 +98,7 @@ def _holds_images(folder: Path) -> bool:
 
 # Per-page OCR caches beside the volumes: mokuro's, and bokuno's (the Fast model), kept apart so
 # a volume never mixes pages from both.
-CACHE_DIRS = ("_ocr", "_ocr_bokuno")
+CACHE_DIRS = ("_ocr", "_ocr_cpt", "_ocr_bokuno")  # _ocr: mokuro 0.2.2, before the fork
 
 
 # bokuno's file handling and viewer need only the standard library and natsort, so the manager
@@ -105,6 +116,30 @@ def finish_bokuno_volume(folder: Path) -> None:
     from bokuno import Bokuno
 
     Bokuno().process_volume(folder, html=True)
+
+
+def ocr_made_by(folder: Path) -> dict | None:
+    """What made the volume's text, from its .mokuro: {"model", "detail"}. None without a .mokuro.
+
+    Our mokuro fork and bokuno stamp the .mokuro with ocr_engine; older mokuro versions don't.
+    """
+    try:
+        with mokuro_path(folder).open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    engine = data.get("ocr_engine") if isinstance(data.get("ocr_engine"), dict) else {}
+    revision = str(engine.get("model_revision") or "")[:7]
+    if engine.get("id") == "mokuro-cpt":
+        return {"model": "Best", "detail": f"{engine.get('model', 'manga-ocr-base-CPT-flex')} ({revision}), {engine.get('generator', 'mokuro')}"}
+    if engine.get("id") == "bokuno":
+        version = f" {engine['model_version']}" if engine.get("model_version") else ""
+        return {"model": "Fast", "detail": f"{engine.get('model', 'PP-OCRv6_manga')}{version} ({revision}), {engine.get('generator', 'bokuno')}"}
+    if engine.get("id"):
+        return {"model": str(engine["id"]), "detail": str(engine.get("generator") or "")}
+    return {"model": "mokuro", "detail": f"mokuro {data.get('version', '')} with manga-ocr-base".replace("  ", " ")}
 
 
 def made_by_bokuno(folder: Path) -> bool:
@@ -141,8 +176,37 @@ def exclude_volume(folder: Path, manga_dir: Path) -> None:
     for cache in CACHE_DIRS:
         shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
 
-    # Don't leave an empty title folder behind.
-    parent = folder.parent
+    _remove_if_empty(folder.parent, manga_dir)
+
+
+# Which page cache each engine resumes from.
+ENGINE_CACHE = {"legacy": "_ocr_cpt", "fast": "_ocr_bokuno"}
+
+
+def drop_other_caches(folder: Path, engine: str) -> None:
+    """After a volume is finished: the pages other models (or mokuro 0.2.2) left half-done are only there
+    to resume, so they go. The finishing model's own pages stay, as mokuro keeps them."""
+    keep = ENGINE_CACHE[engine]
+    for cache in CACHE_DIRS:
+        if cache == keep:
+            continue
+        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+        root = folder.parent / cache
+        if root.is_dir() and not any(root.iterdir()):
+            root.rmdir()
+
+
+def remove_ocr(folder: Path, manga_dir: Path) -> None:
+    """Delete a volume's OCR output (.mokuro, .html, saved pages of every model). The images stay."""
+    mokuro_path(folder).unlink(missing_ok=True)
+    html_path(folder).unlink(missing_ok=True)
+    for cache in CACHE_DIRS:
+        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+    _remove_if_empty(folder.parent, manga_dir)
+
+
+def _remove_if_empty(parent: Path, manga_dir: Path) -> None:
+    """Don't leave an empty title folder, or empty page caches, behind."""
     while True:
         for cache in CACHE_DIRS:
             ocr = parent / cache
@@ -152,6 +216,207 @@ def exclude_volume(folder: Path, manga_dir: Path) -> None:
             break
         parent.rmdir()
         parent = parent.parent
+
+
+# Not allowed in names on Windows, so not anywhere: a library can move between computers.
+FORBIDDEN = set('<>:"/\\|?*')
+
+
+def _clean_name(name: str, what: str) -> str:
+    name = name.strip()
+    if (
+        not name or name in (".", "..") or name.endswith(".") or name in CACHE_DIRS
+        or any(c in FORBIDDEN or ord(c) < 32 for c in name)
+    ):
+        raise ValueError(f"{what} can't be \u201c{name}\u201d. Leave out / \\ : * ? \" < > | and don't end it with a dot.")
+    return name
+
+
+def _same(a: Path, b: Path) -> bool:
+    """True when both name the same file, as with a change of case on Windows or macOS."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _move(source: Path, target: Path) -> None:
+    if not source.exists():
+        return
+    if _same(source, target):
+        # Only the case changes: go through a temporary name, or nothing would happen.
+        step = source.with_name(source.name + ".mm-moving")
+        source.rename(step)
+        step.rename(target)
+        return
+    if target.is_dir():
+        shutil.rmtree(target)  # a page cache left by a volume that's gone
+    elif target.exists():
+        target.unlink()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(target))
+
+
+def move_volume(folder: Path, manga_dir: Path, name: str, title: str | None, overwrite: bool = False) -> dict:
+    """Rename a volume and/or move it into another title folder (none: a single volume in manga/).
+
+    Its .mokuro, .html and page caches move along. The .mokuro gets the new name and title but keeps its
+    volume_uuid, so readers keep their progress. Returns {"path", "html"}, where html says the .html has
+    to be written again (it links the images by folder name), or {"conflict"} when the name is taken
+    and overwrite isn't set.
+    """
+    name = _clean_name(name, "A volume name")
+    title = _clean_name(title, "A title") if title and title.strip() else None
+    parent = manga_dir / title if title else manga_dir
+    target = parent / name
+    if target == folder:
+        return {"path": str(folder), "html": False}
+
+    children = sorted(
+        item.name for item in folder.iterdir() if item.is_dir() and item.name not in CACHE_DIRS and _holds_images(item)
+    )
+    if children:
+        raise ValueError(f"{folder.name} holds other volumes ({', '.join(children)}). Move those out first.")
+    if title and parent.is_dir() and any(p.is_file() and p.suffix.lower() in COVER_EXTS for p in parent.iterdir()):
+        raise ValueError(f"{title} is a volume, not a title. Choose another title.")
+
+    if not _same(target, folder) and (target.exists() or mokuro_path(target).exists() or html_path(target).exists()):
+        if target.is_dir() and not any(p.is_file() and p.suffix.lower() in COVER_EXTS for p in target.iterdir()):
+            raise ValueError(f"{target.relative_to(manga_dir)} is a title folder. Choose another name.")
+        if not overwrite:
+            files = [p for p in target.rglob("*") if p.is_file()] if target.is_dir() else []
+            files += [p for p in (mokuro_path(target), html_path(target)) if p.exists()]
+            return {"conflict": {
+                "path": str(target), "name": str(target.relative_to(manga_dir)), "files": len(files),
+                "ocrFiles": sum(p.suffix.lower() in (".mokuro", ".html") for p in files),
+            }}
+        if target.is_dir():
+            exclude_volume(target, manga_dir)
+        else:
+            mokuro_path(target).unlink(missing_ok=True)
+            html_path(target).unlink(missing_ok=True)
+
+    had_mokuro = mokuro_path(folder).exists()
+    had_html = html_path(folder).exists()
+    old_parent = folder.parent
+    _move(folder, target)
+    _move(mokuro_path(folder), mokuro_path(target))
+    _move_html(folder, target)
+    for cache in CACHE_DIRS:
+        _move(old_parent / cache / folder.name, parent / cache / name)
+
+    if had_mokuro:
+        # mokuro names the series after the folder above the volume: the library folder for single volumes.
+        values = {"title": parent.name, "volume": name}
+        if parent != old_parent:
+            values["title_uuid"] = _title_uuid(parent, target) or str(uuid.uuid4())
+        _patch_mokuro(mokuro_path(target), values)
+
+    if parent != old_parent:
+        _remove_if_empty(old_parent, manga_dir)
+    return {"path": str(target), "html": had_html}
+
+
+def rename_many(manga_dir: Path, renames: list[tuple[Path, str]]) -> list[dict]:
+    """Rename volumes of one title together, e.g. to number them. Names may be swapped among them.
+
+    Refuses before touching anything when a new name is taken by a volume outside the batch.
+    Returns move_volume's result per volume ({"path", "html"}), in the same order.
+    """
+    renames = [(folder, _clean_name(name, "A volume name")) for folder, name in renames]
+    parents = {folder.parent for folder, _ in renames}
+    if len(parents) != 1:
+        raise ValueError("Only volumes of one title can be renamed together.")
+    parent = parents.pop()
+    names = [name for _, name in renames]
+    if len(set(names)) != len(names):
+        raise ValueError("Two volumes would get the same name.")
+    own = {folder.name for folder, _ in renames}
+    for _, name in renames:
+        target = parent / name
+        if name not in own and (target.exists() or mokuro_path(target).exists() or html_path(target).exists()):
+            raise ValueError(f"{target.relative_to(manga_dir)} already exists. Rename or move it first.")
+    title = None if parent == manga_dir else parent.name
+
+    # Through temporary names first, so that swaps (Volume 2 -> Volume 1 and back) work.
+    staged = []
+    for folder, name in renames:
+        if folder.name == name:
+            staged.append((folder, name, {"path": str(folder), "html": False}))
+            continue
+        step = f"{folder.name}.mm-renaming-{uuid.uuid4().hex[:8]}"
+        first = move_volume(folder, manga_dir, step, title)
+        staged.append((Path(first["path"]), name, first))
+    results = []
+    for folder, name, first in staged:
+        if folder.name == name:
+            results.append(first)
+            continue
+        final = move_volume(folder, manga_dir, name, title)
+        results.append({"path": final["path"], "html": first["html"]})
+    return results
+
+
+def _move_html(folder: Path, target: Path) -> None:
+    """The reader page links its images by folder name, so a renamed volume gets the new name patched in.
+    Both viewers (mokuro's and bokuno's) write each link as quote(folder) + "/" + image. A page in a form
+    not recognised here is deleted instead; Read writes a new one from the .mokuro."""
+    source = html_path(folder)
+    if not source.exists():
+        return
+    old, new = quote(folder.name), quote(target.name)
+    text = source.read_text(encoding="utf-8")
+    patched, links = re.subn(r'(url\((?:&quot;|")|"src":")' + re.escape(old) + "/", lambda m: m.group(1) + new + "/", text)
+    patched = patched.replace(f"<title>{html.escape(folder.name)}", f"<title>{html.escape(target.name)}", 1)
+    source.unlink()
+    if links:
+        html_path(target).write_text(patched, encoding="utf-8")
+
+
+def _header_field(key: str) -> re.Pattern:
+    return re.compile(r'("' + re.escape(key) + r'"\s*:\s*)("(?:[^"\\]|\\.)*"|null)')
+
+
+def _patch_mokuro(path: Path, values: dict) -> None:
+    """Set top-level fields of a .mokuro. mokuro and bokuno both write them before "pages", so only that
+    small header is edited, not the whole file (parsing and writing it again took ~50 ms per volume).
+    Anything else (a field missing, another layout) goes through a full rewrite."""
+    text = path.read_text(encoding="utf-8")
+    end = text.find('"pages"')
+    head = text[:end] if end > 0 else ""
+    for key, value in values.items():
+        head, found = _header_field(key).subn(lambda m: m.group(1) + json.dumps(value, ensure_ascii=False), head, count=1)
+        if not found:
+            break
+    else:
+        if end > 0:
+            path.write_text(head + text[end:], encoding="utf-8")
+            return
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return
+    if isinstance(data, dict):
+        data.update(values)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _title_uuid(parent: Path, volume: Path) -> str | None:
+    """The title_uuid the other volumes of a title already use, so readers keep them in one series.
+    Read from the start of each file, where both writers put it."""
+    for other in natsorted(parent.glob("*.mokuro"), key=lambda p: p.name):
+        if other == mokuro_path(volume):
+            continue
+        try:
+            with other.open(encoding="utf-8") as f:
+                start = f.read(16384)
+            found = _header_field("title_uuid").search(start[: start.find('"pages"')] if '"pages"' in start else start)
+            value = json.loads(found.group(2)) if found else json.loads(other.read_text(encoding="utf-8")).get("title_uuid")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if value:
+            return value
+    return None
 
 
 def export_zip(folder: Path, save_path: Path) -> None:

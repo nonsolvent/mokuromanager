@@ -6,12 +6,12 @@
   let { onclose }: { onclose: () => void } = $props();
 
   const models: { model: Model; name: string; about: string }[] = [
-    { model: "legacy", name: "Legacy", about: "mokuro's original OCR. Slow on a CPU." },
+    { model: "legacy", name: "Best", about: "mokuro with a retrained manga-ocr (CPT-flex). Slower on a CPU." },
     { model: "fast", name: "Fast", about: "bokuno with PP-OCRv6. Several times faster on a CPU and much smaller, slightly less accurate." },
   ];
   const machines: { machine: ColabMachine; name: string; about: string }[] = [
     { machine: "gpu", name: "GPU", about: "A free T4 GPU." },
-    { machine: "cpu", name: "CPU", about: "Needs no GPU quota, but a free Colab CPU is usually slower than this computer, so mostly worth it on a slow or busy one." },
+    { machine: "cpu", name: "CPU", about: "Needs no GPU quota. A free Colab CPU machine has 2 cores." },
   ];
 
   // Sizes: Legacy local and Colab are measured; the Fast env is measured (343 MB); NVIDIA sizes are estimates.
@@ -50,7 +50,7 @@
 
   // An install of the other model keeps running when the switch changes; it stays visible here.
   const names: Record<Part, string> = {
-    local: "Local processing (Legacy)", nvidia: "NVIDIA support (Legacy)", colab: "Google Colab",
+    local: "Local processing (Best)", nvidia: "NVIDIA support (Best)", colab: "Google Colab",
     fast: "Local processing (Fast)", fastNvidia: "NVIDIA support (Fast)",
   };
   const hiddenWork = $derived(working && !rows.some((r) => r.part === working) ? working : null);
@@ -85,7 +85,7 @@
       <strong>Model</strong>
       {@render choice("Model", models.map((m) => ({ value: m.model, name: m.name })), app.model, changed((m: Model) => app.setModel(m)))}
     </div>
-    <p class="muted small">{models.find((m) => m.model === app.model)?.about} Each model is set up separately, and volumes already done keep their text.</p>
+    <p class="muted small">{models.find((m) => m.model === app.model)?.about}</p>
     {#if app.model === "fast"}
       <div class="model-head">
         <label class="check small">
@@ -106,6 +106,14 @@
         <p class="warn small">This CPU has {app.logicalCores} threads. More pages at once than that is usually slower, not faster.</p>
       {/if}
     {/if}
+  </div>
+
+  <div class="auto">
+    <label class="check small">
+      <input type="checkbox" checked={app.autoGenerate} onchange={(e) => { touched = true; app.setAutoGenerate(e.currentTarget.checked); }} />
+      Generate new imports automatically
+    </label>
+    <p class="muted small">Imported volumes without a .mokuro are queued right away, with the model and Local or Colab choice of that moment.</p>
   </div>
 
   {#if !app.managed}
@@ -149,7 +157,7 @@
                   Read several pages at once: one per CPU of the Colab machine (usually 2)
                 </label>
               {:else}
-                <p class="muted small">The Legacy model runs on a free T4 GPU.</p>
+                <p class="muted small">The Best model runs on a free T4 GPU.</p>
               {/if}
             </div>
           {/if}
@@ -180,6 +188,8 @@
 <style>
   .model { margin-top: 4px; display: grid; gap: 6px; }
   .model-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .auto { margin-top: 14px; display: grid; gap: 4px; }
+  .auto p { margin: 0; }
   .choice { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
   .choice button { min-height: 28px; padding: 0 12px; border-radius: 5px; color: var(--ink-2); font-weight: 500; }
   /* Reserves the width of the bold text, which the selected option has, so nothing moves. */

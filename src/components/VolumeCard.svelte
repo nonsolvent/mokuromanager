@@ -2,7 +2,12 @@
   import { app, isActive, type Volume } from "../lib/store.svelte";
   import Icon from "./Icon.svelte";
 
-  let { volume, onopen }: { volume: Volume; onopen: (volume: Volume, x: number, y: number) => void } = $props();
+  let { volume, selected, onpick, onmenu }: {
+    volume: Volume; selected: boolean;
+    /** Left click or Enter, with its modifier keys. x/y: where a menu would open. */
+    onpick: (volume: Volume, event: MouseEvent, x: number, y: number) => void;
+    onmenu: (volume: Volume, x: number, y: number) => void;
+  } = $props();
 
   const job = $derived(app.jobFor(volume.path));
   const active = $derived(isActive(job));
@@ -21,17 +26,21 @@
     return null;
   });
 
-  function open(event: MouseEvent) {
+  function where(event: MouseEvent): [number, number] {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const fromKeyboard = event.detail === 0;
-    onopen(volume, fromKeyboard ? rect.left + 12 : event.clientX, fromKeyboard ? rect.top + 12 : event.clientY);
+    const fromKeyboard = event.detail === 0 && event.type === "click";
+    return fromKeyboard ? [rect.left + 12, rect.top + 12] : [event.clientX, event.clientY];
   }
 </script>
 
-<button class="card" onclick={open} aria-haspopup="menu" title={volume.name}>
+<button
+  class="card" class:selected data-path={volume.path} aria-haspopup="menu" aria-pressed={selected} title={volume.name}
+  onclick={(e) => onpick(volume, e, ...where(e))}
+  oncontextmenu={(e) => { e.preventDefault(); onmenu(volume, ...where(e)); }}
+>
   <span class="cover" class:dim={!volume.hasMokuro && !active}>
     {#if thumb}
-      <img src={thumb} alt="" />
+      <img src={thumb} alt="" draggable="false" />
     {/if}
     {#if status}
       <span class="badge {status.kind}">
@@ -46,8 +55,8 @@
       </span>
     {/if}
   </span>
-  <span class="name truncate">{volume.name}</span>
-  <span class="pages muted small">{volume.pages} {volume.pages === 1 ? "page" : "pages"}</span>
+  {#if app.showNames}<span class="name truncate">{volume.name}</span>{/if}
+  {#if app.showPages}<span class="pages muted small">{volume.pages} {volume.pages === 1 ? "page" : "pages"}</span>{/if}
 </button>
 
 <style>
@@ -58,6 +67,10 @@
     transition: transform 160ms ease-out, box-shadow 160ms ease-out;
   }
   .card:hover .cover { transform: translateY(-3px); }
+  .card.selected .cover { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .card.selected .name, .card.selected .pages { color: var(--accent); }
+  .pages { margin-top: 9px; }
+  .name + .pages { margin-top: 0; }
   img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .dim img { filter: saturate(0.72); }
   .badge {

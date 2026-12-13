@@ -1,6 +1,7 @@
 """Check for and download the OCR models without importing torch.
 
-Files go where mokuro and manga-ocr look for them, so both find them unchanged.
+Files go where our mokuro fork looks for them: the detector in its cache folder, the
+recognizer (manga-ocr-base-CPT-flex, pinned) in the Hugging Face cache.
 """
 from __future__ import annotations
 
@@ -9,24 +10,32 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-MANGA_OCR_REPO = "kha-white/manga-ocr-base"
+# Must match the fork's mokuro/stamp.py: test_installer.py checks it.
+LEGACY_REPO = "muscgab/manga-ocr-base-CPT-flex"
+LEGACY_REVISION = "9cc15742f8dc37cb5222a6569839bc774dfc0392"
+LEGACY_FILES = ("model.safetensors", "config.json", "nar_vocabulary_6817.json")
+LEGACY_ENGINE_ID = "mokuro-cpt"
+# Earlier versions read with manga-ocr-base. Removing the Legacy model also deletes it.
+OLD_LEGACY_REPO = "kha-white/manga-ocr-base"
 DETECTOR_URL = "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.2.1/comictextdetector.pt"
 # The installed app keeps the models with its other files (see layout.py).
 DETECTOR_DIR = Path(os.environ.get("MOKUROMANAGER_MODELS") or Path.home() / ".cache" / "manga-ocr")
 DETECTOR_PATH = DETECTOR_DIR / "comictextdetector.pt"
 
 
-def legacy_repo_dir() -> Path:
+def repo_dir(repo: str) -> Path:
     from huggingface_hub.constants import HF_HUB_CACHE
 
-    return Path(HF_HUB_CACHE) / ("models--" + MANGA_OCR_REPO.replace("/", "--"))
+    return Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--"))
+
+
+def legacy_repo_dir() -> Path:
+    return repo_dir(LEGACY_REPO)
 
 
 def ocr_model_ready() -> bool:
-    snapshots = legacy_repo_dir() / "snapshots"
-    return snapshots.is_dir() and any(
-        (s / "config.json").exists() and (s / "pytorch_model.bin").exists() for s in snapshots.iterdir()
-    )
+    snapshot = legacy_repo_dir() / "snapshots" / LEGACY_REVISION
+    return all((snapshot / name).is_file() for name in LEGACY_FILES)
 
 
 def models_ready() -> bool:
@@ -40,9 +49,7 @@ FAST_FILES = ("det/manga_det.onnx", "rec/manga_rec.onnx", "ppocrv6_dict.txt")
 
 
 def fast_repo_dir() -> Path:
-    from huggingface_hub.constants import HF_HUB_CACHE
-
-    return Path(HF_HUB_CACHE) / ("models--" + FAST_REPO.replace("/", "--"))
+    return repo_dir(FAST_REPO)
 
 
 def fast_model_ready() -> bool:
@@ -70,8 +77,8 @@ def download_models(on_progress: Callable[[int, int], None]) -> None:
     """Download whatever is missing, reporting (bytes done, bytes total)."""
     from huggingface_hub import HfApi, snapshot_download
 
-    siblings = HfApi().model_info(MANGA_OCR_REPO, files_metadata=True).siblings or []
-    ocr_total = sum(s.size or 0 for s in siblings)
+    info = HfApi().model_info(LEGACY_REPO, revision=LEGACY_REVISION, files_metadata=True)
+    ocr_total = sum(s.size or 0 for s in info.siblings or [] if s.rfilename in LEGACY_FILES)
     detector_needed = not DETECTOR_PATH.is_file()
     # Only used for the progress bar.
     detector_total = 79_948_869 if detector_needed else 0
@@ -97,7 +104,7 @@ def download_models(on_progress: Callable[[int, int], None]) -> None:
     poller = threading.Thread(target=poll_cache_size, daemon=True)
     poller.start()
     try:
-        snapshot_download(MANGA_OCR_REPO)
+        snapshot_download(LEGACY_REPO, revision=LEGACY_REVISION, allow_patterns=list(LEGACY_FILES))
     finally:
         stop.set()
         poller.join()

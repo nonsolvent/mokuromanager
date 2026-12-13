@@ -29,7 +29,7 @@
       case "uploading": return `Uploading page ${job.uploaded} of ${job.toUpload}`;
       case "loading": return job.engine === "fast" ? "Loading the Fast model" : "Loading OCR models";
       case "rendering": return "Writing reader files";
-      case "cancelled": return "Cancelled. Progress is kept for next time.";
+      case "cancelled": return "Cancelled";
       case "failed": return job.target === "colab" ? `Paused: ${job.error}. Finished pages are kept.` : `Failed: ${job.error}. Finished pages are kept, so generating again resumes here.`;
       case "done": return `Finished ${job.total} pages`;
       case "running": {
@@ -42,11 +42,16 @@
 
 {#if app.jobs.length || app.modelProgress}
   <aside class="dock" aria-label="Activity">
-    <button class="head" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
-      <strong>Activity</strong>
-      <span class="muted small">{activeCount ? `${activeCount} in progress` : `${app.jobs.length} finished`}</span>
-      <span class="chevron" class:up={collapsed}><Icon name="chevron" size={16} /></span>
-    </button>
+    <div class="top">
+      <button class="head" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
+        <strong>Activity</strong>
+        <span class="muted small">{activeCount ? `${activeCount} in progress` : `${app.jobs.length} finished`}</span>
+        <span class="chevron" class:up={collapsed}><Icon name="chevron" size={16} /></span>
+      </button>
+      {#if activeCount > 1}
+        <button class="link" title="Cancel every queued and running job. Finished pages are kept." onclick={() => app.cancelAll()}>Cancel all</button>
+      {/if}
+    </div>
     {#if !collapsed}
     {#if app.modelProgress}
       {@const p = app.modelProgress}
@@ -105,7 +110,9 @@
     max-height: calc(100% - 32px); overflow: auto; padding: 6px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow);
   }
-  .head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border-radius: 6px; text-align: left; }
+  .top { display: flex; align-items: center; gap: 4px; }
+  .head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 6px; text-align: left; }
+  .top .link { flex: none; white-space: nowrap; }
   .head:hover { background: var(--surface-2); }
   .chevron { display: inline-grid; margin-left: auto; color: var(--ink-2); }
   .chevron.up { transform: rotate(180deg); }

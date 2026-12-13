@@ -8,13 +8,17 @@ export interface Volume {
   pages: number;
   hasMokuro: boolean;
   hasHtml: boolean;
+  /** Saved OCR pages, also of a volume that was cancelled halfway. */
+  hasOcrPages: boolean;
 }
+
+export const hasOcr = (v: Volume) => v.hasMokuro || v.hasHtml || v.hasOcrPages;
 
 export type Target = "local" | "colab";
 
 export type Part = "local" | "nvidia" | "colab" | "fast" | "fastNvidia";
 
-// legacy: mokuro (manga-ocr). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+// legacy: our mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
 export type Model = "legacy" | "fast";
 
 // The Colab machine for the Fast model. The Legacy model always gets the GPU.
@@ -71,6 +75,9 @@ const COLAB_MACHINE_KEY = "colab-machine";
 const FAST_WORKERS_KEY = "fast-workers";
 const FAST_MULTI_KEY = "fast-multi";
 const COLAB_MULTI_KEY = "colab-multi";
+const AUTO_GENERATE_KEY = "auto-generate";
+const SHOW_NAMES_KEY = "show-names";
+const SHOW_PAGES_KEY = "show-pages";
 
 class AppState {
   target = $state<Target>(localStorage.getItem(TARGET_KEY) === "colab" ? "colab" : "local");
@@ -86,6 +93,12 @@ class AppState {
   fastWorkersCustom = $state<number | null>(Math.floor(Number(localStorage.getItem(FAST_WORKERS_KEY))) || null);
   // On Colab: one page per CPU of the machine (decided there, usually 2), or one at a time.
   colabMulti = $state(localStorage.getItem(COLAB_MULTI_KEY) === "yes");
+  /** Queue every imported volume without a .mokuro right after the import. Off by default. */
+  autoGenerate = $state(localStorage.getItem(AUTO_GENERATE_KEY) === "yes");
+  /** Volume names under the covers. Off by default: the series heading names the title. */
+  showNames = $state(localStorage.getItem(SHOW_NAMES_KEY) === "yes");
+  /** Page counts under the covers. On by default. */
+  showPages = $state(localStorage.getItem(SHOW_PAGES_KEY) !== "no");
 
   get defaultFastWorkers() {
     return Math.max(1, Math.ceil(this.physicalCores / 2));
@@ -176,7 +189,7 @@ class AppState {
     const info = await this.loadInfo();
     window.addEventListener("focus", () => (this.managed && !this.libraryFound ? this.loadInfo().then(() => this.refresh()) : this.refresh()));
     this.device = info.device;
-    this.jobs = await call("ocr.jobs");
+    this.jobs = (await call<Job[]>("ocr.jobs")).filter((j) => j.state !== "cancelled");
     this.colabLog = await call("colab.logs");
     await this.refresh();
     this.loaded = true;
@@ -270,6 +283,21 @@ class AppState {
     this.fastWorkersCustom = workers;
     if (workers === null) localStorage.removeItem(FAST_WORKERS_KEY);
     else localStorage.setItem(FAST_WORKERS_KEY, String(workers));
+  }
+
+  setShowNames(on: boolean) {
+    this.showNames = on;
+    localStorage.setItem(SHOW_NAMES_KEY, on ? "yes" : "no");
+  }
+
+  setShowPages(on: boolean) {
+    this.showPages = on;
+    localStorage.setItem(SHOW_PAGES_KEY, on ? "yes" : "no");
+  }
+
+  setAutoGenerate(on: boolean) {
+    this.autoGenerate = on;
+    localStorage.setItem(AUTO_GENERATE_KEY, on ? "yes" : "no");
   }
 
   setColabMulti(on: boolean) {
@@ -386,6 +414,13 @@ class AppState {
     // A failure may mean the Google sign-in has expired.
     if (job.target === "colab" && job.state === "failed" && previous?.state !== "failed" && !this.colab.checking) this.checkColab();
 
+    // A cancelled job leaves the list at once. Its finished pages stay for the next Generate.
+    if (job.state === "cancelled") {
+      this.jobs = this.jobs.filter((j) => j.path !== job.path);
+      call("ocr.dismiss", { path: job.path }).catch(() => {});
+      return;
+    }
+
     if (previous) Object.assign(previous, job);
     else this.jobs.push(job);
   }
@@ -416,13 +451,14 @@ class AppState {
     }
   }
 
-  async confirmImport() {
+  /** keepExisting: import only what isn't in the library yet, instead of replacing it. */
+  async confirmImport(keepExisting = false) {
     const prepared = this.pendingImport;
     this.pendingImport = null;
     if (!prepared) return;
     this.importing = true;
     try {
-      await this.applyImport(prepared.importId);
+      await this.applyImport(prepared.importId, keepExisting);
     } catch (e) {
       this.notify("error", `Import failed: ${(e as Error).message}`);
     } finally {
@@ -436,11 +472,18 @@ class AppState {
     if (prepared) await call("import.discard", { importId: prepared.importId }).catch(() => {});
   }
 
-  private async applyImport(importId: string) {
-    const { errors } = await call("import.apply", { importId });
+  private async applyImport(importId: string, keepExisting = false) {
+    const { errors, volumes } = await call("import.apply", { importId, keepExisting });
     errors.forEach((e: string) => this.notify("error", e));
+    if (keepExisting && !volumes.length && !errors.length) this.notify("info", "Nothing new: all of it was already in your library");
     this.tray = [];
     await this.refresh();
+    if (this.autoGenerate) await this.generateImported(volumes);
+  }
+
+  /** Generate automatically: imported volumes that came with a .mokuro (from a ZIP) are left alone. */
+  private async generateImported(paths: string[]) {
+    await this.generateMany(this.waitingForOcr.filter((v) => paths.includes(v.path)));
   }
 
   async downloadModels() {
@@ -459,25 +502,62 @@ class AppState {
 
   /** machine: the Colab machine for the Fast model; the Legacy model always gets the GPU. */
   async generate(path: string, target: Target = this.target, engine: Model = this.model, machine: ColabMachine = this.colabMachine) {
+    try {
+      if (await this.readyToGenerate(target, engine)) await this.enqueue(path, target, engine, machine);
+    } catch (e) {
+      this.notify("error", (e as Error).message);
+    }
+  }
+
+  /** Volumes that Generate all would queue: no .mokuro, and not queued or running already. */
+  get waitingForOcr(): Volume[] {
+    return this.volumes.filter((v) => !v.hasMokuro && !isActive(this.jobFor(v.path)));
+  }
+
+  async generateAll() {
+    const count = await this.generateMany(this.waitingForOcr);
+    if (count) this.notify("info", `Queued ${count} ${count === 1 ? "volume" : "volumes"}`);
+  }
+
+  /** Queues the volumes with the current model and Local/Colab choice. Returns how many were queued. */
+  private async generateMany(volumes: Volume[]): Promise<number> {
+    if (!volumes.length) return 0;
+    try {
+      if (!(await this.readyToGenerate(this.target, this.model))) return 0;
+      for (const volume of volumes) await this.enqueue(volume.path, this.target, this.model, this.colabMachine);
+      return volumes.length;
+    } catch (e) {
+      this.notify("error", (e as Error).message);
+      return 0;
+    }
+  }
+
+  /** Opens Setup or the Colab sign-in when something is missing, and downloads the models if needed. */
+  private async readyToGenerate(target: Target, engine: Model): Promise<boolean> {
     const part: Part = target === "colab" ? "colab" : localParts(engine)[0];
     if (this.managed && !this.setup.parts[part]?.installed) {
       if (engine !== this.model) this.setModel(engine); // so Setup shows what's missing
       this.setupDialog = true;
-      return;
+      return false;
     }
     if (target === "colab" && !this.colab.email && !(await this.checkColab())) {
       this.colabDialog = true;
-      return;
+      return false;
     }
-    try {
-      // Colab downloads its own copy of the models. The Fast model's install includes its model.
-      if (target === "local" && engine === "legacy" && !this.modelsReady) await this.downloadModels();
-      // Colab: 0 asks for one page per CPU of the machine.
-      const workers = engine !== "fast" ? 1 : target === "local" ? this.fastWorkers : this.colabMulti ? 0 : 1;
-      await call("ocr.enqueue", { path, target, engine, machine: engine === "fast" ? machine : "gpu", workers });
-    } catch (e) {
-      this.notify("error", (e as Error).message);
-    }
+    // Colab downloads its own copy of the models. The Fast model's install includes its model.
+    if (target === "local" && engine === "legacy" && !this.modelsReady) await this.downloadModels();
+    return true;
+  }
+
+  private async enqueue(path: string, target: Target, engine: Model, machine: ColabMachine) {
+    // Colab: 0 asks for one page per CPU of the machine.
+    const workers = engine !== "fast" ? 1 : target === "local" ? this.fastWorkers : this.colabMulti ? 0 : 1;
+    await call("ocr.enqueue", { path, target, engine, machine: engine === "fast" ? machine : "gpu", workers });
+  }
+
+  /** Every queued and running job. Finished pages are kept, as with a single cancel. */
+  async cancelAll() {
+    await call("ocr.cancelAll").catch((e) => this.notify("error", e.message));
   }
 
   async cancelJob(job: Job) {
@@ -502,14 +582,102 @@ class AppState {
     }
   }
 
-  async exclude(volume: Volume) {
+  /** Existing title names, for the Rename / move dialog. */
+  get titles(): string[] {
+    return [...new Set(this.volumes.map((v) => v.title).filter((t): t is string => !!t))].sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Rename a volume or move it to another title (null: a single volume). Throws on refusal.
+   *  Returns the conflict when the name is taken and overwrite isn't set. */
+  async moveVolume(volume: Volume, name: string, title: string | null, overwrite = false): Promise<Conflict | null> {
+    const result = await call("library.move", { path: volume.path, name, title, overwrite });
+    if (result.conflict) return result.conflict;
+    this.movedTo(volume, result.path);
+    await this.refresh();
+    return null;
+  }
+
+  /** Move several volumes to one title (null: single volumes), keeping their names, in one request. Volumes
+   *  whose name is taken there come back as conflicts, untouched, unless overwrite is set. */
+  async moveToTitle(volumes: Volume[], title: string | null, overwrite = false) {
+    const conflicts: { volume: Volume; conflict: Conflict }[] = [];
+    const todo = volumes.filter((v) => (v.title ?? null) !== title);
+    const busy = todo.filter((v) => isActive(this.jobFor(v.path)));
+    const moving = todo.filter((v) => !busy.includes(v));
+    busy.forEach((v) => this.notify("error", `Not moved: ${v.name}: OCR is running. Cancel it first.`));
+    if (!moving.length) return conflicts;
     try {
-      await call("volume.exclude", { path: volume.path });
-      this.jobs = this.jobs.filter((j) => j.path !== volume.path);
-      await this.refresh();
+      const results: { path?: string; conflict?: Conflict; error?: string }[] = await call("library.moveMany", {
+        moves: moving.map((v) => ({ path: v.path, name: v.name, title })), overwrite,
+      });
+      results.forEach((result, i) => {
+        const volume = moving[i];
+        if (result.conflict) conflicts.push({ volume, conflict: result.conflict });
+        else if (result.error) this.notify("error", `Not moved: ${volume.name}: ${result.error}`);
+        else if (result.path) this.movedTo(volume, result.path);
+      });
     } catch (e) {
-      this.notify("error", `Could not exclude ${volume.name}: ${(e as Error).message}`);
+      this.notify("error", (e as Error).message);
     }
+    await this.refresh();
+    return conflicts;
+  }
+
+  /** Keeps a moved volume's thumbnail and drops its old job entry, so nothing blinks after the refresh. */
+  private movedTo(volume: Volume, path: string) {
+    this.jobs = this.jobs.filter((j) => j.path !== volume.path);
+    if (volume.cover.startsWith(volume.path)) {
+      const cover = path + volume.cover.slice(volume.path.length);
+      if (this.thumbs[volume.cover]) {
+        this.thumbs[cover] = this.thumbs[volume.cover];
+        this.requestedThumbs.add(cover);
+      }
+    }
+  }
+
+  /** Rename volumes of one title together (numbering). Throws with the reason when refused. */
+  async renameMany(renames: { volume: Volume; name: string }[]) {
+    const paths: string[] = await call("library.renameMany", { renames: renames.map((r) => ({ path: r.volume.path, name: r.name })) });
+    renames.forEach((r, i) => this.movedTo(r.volume, paths[i]));
+    await this.refresh();
+  }
+
+  async exclude(volume: Volume) {
+    await this.excludeMany([volume]);
+  }
+
+  /** Deletes the volumes from the library. Those with a job running are left alone. */
+  async excludeMany(volumes: Volume[]) {
+    await this.forEachIdle(volumes, "volume.exclude", "exclude");
+  }
+
+  /** Deletes the volumes' OCR output and saved pages; the images stay. Those with a job running are left alone. */
+  async removeOcrMany(volumes: Volume[]) {
+    await this.forEachIdle(volumes.filter(hasOcr), "volume.removeOcr", "remove the OCR of");
+  }
+
+  /** Generate for several volumes: those without a .mokuro that aren't queued or running yet. */
+  async generateSelected(volumes: Volume[]) {
+    const waiting = new Set(this.waitingForOcr.map((v) => v.path));
+    const count = await this.generateMany(volumes.filter((v) => waiting.has(v.path)));
+    if (count > 1) this.notify("info", `Queued ${count} volumes`);
+  }
+
+  private async forEachIdle(volumes: Volume[], method: string, verb: string) {
+    const busy = volumes.filter((v) => isActive(this.jobFor(v.path)));
+    for (const volume of volumes) {
+      if (busy.includes(volume)) continue;
+      try {
+        await call(method, { path: volume.path });
+        this.jobs = this.jobs.filter((j) => j.path !== volume.path);
+      } catch (e) {
+        this.notify("error", `Could not ${verb} ${volume.name}: ${(e as Error).message}`);
+      }
+    }
+    if (busy.length) {
+      this.notify("error", `Skipped ${busy.length === 1 ? busy[0].name : `${busy.length} volumes`}: OCR is running. Cancel it first.`);
+    }
+    await this.refresh();
   }
 
   async exportZip(volume: Volume) {

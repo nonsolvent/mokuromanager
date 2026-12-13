@@ -192,10 +192,13 @@ def place_finished_output(folders, manga_dir, errors):
                 errors.append(f"Could not add {file.name}: {e}")
 
 
-def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped):
+def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped, keep=()):
+    """keep: library folders that stay as they are ("Keep existing"); what would go there is left out."""
     extracted = []
     for my_dir, is_shallow, is_temp in _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
         dest_path = destination(my_dir, is_shallow, manga_dir)
+        if dest_path in keep:
+            continue
 
         if not is_temp and _would_destroy_source(my_dir, dest_path):
             errors.append(f"Skipped {my_dir}: it is already in the library")
@@ -263,7 +266,9 @@ class PreparedImport:
                 }
         return list(found.values())
 
-    def apply(self) -> list[str]:
+    def apply(self, keep_existing: bool = False) -> list[str]:
+        """keep_existing: leave the folders in conflicts() as they are and import only the rest."""
+        keep = {Path(c["path"]) for c in self.conflicts()} if keep_existing else set()
         try:
             group_noparent_files(self.dropped, self.manga_dir, self.errors, self.skipped)
             move_files(
@@ -274,6 +279,7 @@ class PreparedImport:
                 self.manga_dir,
                 self.errors,
                 self.skipped,
+                keep,
             )
             if self.skipped:
                 self.errors.append(skip_message(self.skipped))

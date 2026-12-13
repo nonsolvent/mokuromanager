@@ -1,6 +1,6 @@
 [
  {
-  "version": "0.2.2",
+  "version": "0.4.0",
   "img_width": 1000,
   "img_height": 1420,
   "blocks": [
@@ -194,10 +194,16 @@
     ]
    }
   ],
+  "ocr_engine": {
+   "id": "mokuro-cpt",
+   "generator": "mokuro 0.4.0",
+   "model": "muscgab/manga-ocr-base-CPT-flex",
+   "model_revision": "9cc15742f8dc37cb5222a6569839bc774dfc0392"
+  },
   "img_path": "001.png"
  },
  {
-  "version": "0.2.2",
+  "version": "0.4.0",
   "img_width": 1000,
   "img_height": 1420,
   "blocks": [
@@ -372,6 +378,12 @@
     ]
    }
   ],
+  "ocr_engine": {
+   "id": "mokuro-cpt",
+   "generator": "mokuro 0.4.0",
+   "model": "muscgab/manga-ocr-base-CPT-flex",
+   "model_revision": "9cc15742f8dc37cb5222a6569839bc774dfc0392"
+  },
   "img_path": "002.png"
  }
 ]

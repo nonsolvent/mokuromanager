@@ -1,8 +1,9 @@
 """OCR worker process: loads torch and the models, then runs one volume at a time.
 
 Commands arrive as JSON lines on stdin and events leave on the protocol channel.
-Cancelling is done by killing this process. That is safe because finished pages
-are already saved in mokuro's _ocr cache, and a half-written page is simply redone.
+Cancelling is done by killing this process and the helper processes our mokuro fork starts
+(processes.kill_tree). That is safe because finished pages are already saved in the fork's
+_ocr_cpt cache, and a half-written page is simply redone.
 """
 from __future__ import annotations
 
@@ -24,7 +25,12 @@ def read_commands(stdin: TextIO, commands: queue.Queue) -> None:
     for line in stdin:
         if line.strip():
             commands.put(json.loads(line))
-    # The manager has gone away, even if it was killed. Don't outlive it.
+    # The manager has gone away, even if it was killed. Don't outlive it, and take the fork's
+    # helper processes along: os._exit skips the exit handlers that would stop them.
+    from multiprocessing import active_children
+
+    for child in active_children():
+        child.kill()
     os._exit(0)
 
 
@@ -44,7 +50,7 @@ def main() -> None:
 
     cache.root = DETECTOR_DIR
 
-    # On a Mac, manga-ocr would pick the GPU (MPS) by itself. Others reported crashes there, so it is opt-in.
+    # On a Mac, the fork would pick the GPU (MPS) by itself. Others reported crashes there, so it is opt-in.
     use_mps = MACOS and os.environ.get("MOKUROMANAGER_MPS") == "1" and torch.backends.mps.is_available()
     device = "cuda" if torch.cuda.is_available() else "mps" if use_mps else "cpu"
     channel.event("ready", device=device)

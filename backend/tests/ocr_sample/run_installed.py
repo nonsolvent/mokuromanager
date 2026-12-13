@@ -1,4 +1,4 @@
-"""Runs the sample pages through the installed app's backend and compares with mokuro's own output.
+"""Runs the sample pages through the installed app's backend and compares with our mokuro fork's own output.
 
 Usage: run_installed.py <uv> <work folder>. Needs the packages in base.txt. Installs the rest, about 2 GB.
 expected.json comes from make_expected.py on Linux. Not collected by pytest.
@@ -81,7 +81,7 @@ def main() -> None:
     if text != wanted:
         note("error", f"The text differs.\nExpected: {wanted}\nActual: {text}")
         raise SystemExit(1)
-    note("notice", f"Text is identical to mokuro's on Linux: {sum(len(b) for p in text for b in p)} lines. "
+    note("notice", f"Text is identical to the fork's on Linux: {sum(len(b) for p in text for b in p)} lines. "
                    f"Positions are {'identical too' if actual == expected else 'slightly different'}.")
 
 

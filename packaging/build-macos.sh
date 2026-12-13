@@ -28,7 +28,7 @@ rm -rf $P/include $P/share $P/lib/pkgconfig $P/lib/tcl* $P/lib/tk* $P/lib/itcl* 
     $L/test $L/idlelib $L/tkinter $L/turtledemo $L/ensurepip $L/config-3.11-darwin $L/lib-dynload/_tkinter* $L/site-packages
 find $P/bin -type f ! -name python3.11 -delete
 macos/uv pip install --target $L/site-packages --python-platform aarch64-apple-darwin --python-version 3.11 \
-    --no-deps --only-binary :all: --no-binary yattag --no-binary bokuno -r "$SRC/backend/requirements/base.txt"
+    --no-deps --only-binary :all: --no-binary yattag --no-binary bokuno --no-binary mokuro -r "$SRC/backend/requirements/base.txt"
 rm -rf $L/site-packages/bin
 cp -R "$SRC/backend/mokuro_backend" "$SRC/backend/requirements" macos/backend/
 # Compiled here, so that the app writes nothing into its own folder, which would break its signature.

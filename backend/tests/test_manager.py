@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from mokuro_backend import models
+
 BACKEND = Path(__file__).resolve().parents[1]
 
 
@@ -72,6 +74,24 @@ def test_import_flow_with_overwrite_conflict(client, tmp_path):
     assert second["conflicts"][0]["name"] == "Vol"
     client.call("import.discard", importId=second["importId"])
     assert not list((tmp_path / "temp/imports").iterdir())
+
+
+def test_import_reports_the_volumes_it_brought(client, tmp_path):
+    for name in ("A", "B"):
+        (tmp_path / "in" / name).mkdir(parents=True)
+        (tmp_path / "in" / name / "1.png").write_bytes(b"x")
+    loose = tmp_path / "loose.png"
+    loose.write_bytes(b"x")
+
+    first = client.call("import.prepare", paths=[str(tmp_path / "in/A"), str(loose)])["result"]
+    names = {Path(p).name for p in client.call("import.apply", importId=first["importId"])["result"]["volumes"]}
+    assert names == {"A"} | {n for n in names if n.startswith("unnamed_volume_")} and len(names) == 2
+
+    # Replacing A reports it again; volumes already there and untouched (the loose one) are not reported.
+    second = client.call("import.prepare", paths=[str(tmp_path / "in/A"), str(tmp_path / "in/B")])["result"]
+    assert [c["name"] for c in second["conflicts"]] == ["A"]
+    result = client.call("import.apply", importId=second["importId"])["result"]
+    assert sorted(Path(p).name for p in result["volumes"]) == ["A", "B"]
 
 
 def test_an_import_problem_is_reported_once(client, tmp_path):
@@ -341,3 +361,106 @@ def test_cancelling_a_fast_job_with_pages_at_once_stops_every_page_worker(tmp_pa
     finally:
         client.process.stdin.close()
         client.process.wait(timeout=10)
+
+
+@pytest.mark.skipif(not models.models_ready(), reason="the Legacy model isn't downloaded on this computer")
+def test_a_legacy_job_reads_with_the_fork_and_redoes_pages_of_other_models(tmp_path):
+    import shutil
+    import time
+
+    volume = tmp_path / "manga/Sample/巻 1"
+    shutil.copytree(BACKEND / "tests/ocr_sample/pages", volume)
+    # A page from mokuro 0.2.2 (_ocr) and one from another CPT-flex revision: neither may be reused.
+    old = volume.parent / "_ocr/巻 1/001.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"blocks": []}')
+    stale = volume.parent / "_ocr_cpt/巻 1/002.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text(json.dumps({"blocks": [], "ocr_engine": {"id": "mokuro-cpt", "model_revision": "old"}}))
+    client = Client(tmp_path)
+    try:
+        assert "error" not in client.call("ocr.enqueue", path=str(volume), target="local", engine="legacy")
+        deadline = time.monotonic() + 300
+        job = None
+        while time.monotonic() < deadline:
+            job = next(j for j in client.call("ocr.jobs")["result"] if j["path"] == str(volume))
+            if job["state"] in ("done", "failed"):
+                break
+            time.sleep(0.5)
+        assert job["state"] == "done", job
+        data = json.loads((volume.parent / "巻 1.mokuro").read_text(encoding="utf-8"))
+        assert data["ocr_engine"]["id"] == models.LEGACY_ENGINE_ID
+        assert data["ocr_engine"]["model_revision"] == models.LEGACY_REVISION
+        expected = json.loads((BACKEND / "tests/ocr_sample/expected.json").read_text(encoding="utf-8"))
+        assert [[b["lines"] for b in p["blocks"]] for p in data["pages"]] == [
+            [b["lines"] for b in p["blocks"]] for p in expected
+        ]
+        assert (volume.parent / "巻 1.html").is_file()
+        assert not old.parent.exists()  # mokuro 0.2.2's leftover pages go once the volume is finished
+    finally:
+        client.process.stdin.close()
+        client.process.wait(timeout=10)
+    # Closing the app leaves no worker behind, nor any of the fork's helper processes.
+    assert wait_until(lambda: not processes_using(tmp_path)), processes_using(tmp_path)
+
+
+@pytest.mark.parametrize("engine", [None, "bokuno"])
+def test_a_moved_volume_gets_its_page_written_again_by_read(client, tmp_path, engine):
+    volume = tmp_path / "manga/S/Vol"
+    volume.mkdir(parents=True)
+    Image.new("RGB", (60, 80)).save(volume / "1.png")
+    block = {"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [[[1, 2], [3, 2], [3, 9], [1, 9]]], "lines": ["移動"]}
+    page = {"version": "0.4.0", "img_width": 60, "img_height": 80, "blocks": [block], "img_path": "1.png"}
+    data = {"version": "0.4.0", "title": "S", "title_uuid": "t", "volume": "Vol", "volume_uuid": "v", "pages": [page]}
+    if engine:
+        data["ocr_engine"] = {"id": engine}
+    (volume.parent / "Vol.mokuro").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (volume.parent / "Vol.html").write_text("old page")
+
+    result = client.call("library.move", path=str(volume), name="Moved", title="Other")["result"]
+
+    moved = tmp_path / "manga/Other/Moved"
+    assert result == {"path": str(moved)} and not (tmp_path / "manga/S").exists()
+    # The old page linked the old folder; Read writes the new one when the volume is opened.
+    assert not (tmp_path / "manga/Other/Moved.html").exists()
+    assert "error" not in client.call("volume.read", path=str(moved))
+    html = (tmp_path / "manga/Other/Moved.html").read_text(encoding="utf-8")
+    assert "移動" in html and "Moved/1.png" in html and "Vol/1.png" not in html
+    assert json.loads((tmp_path / "manga/Other/Moved.mokuro").read_text(encoding="utf-8"))["volume_uuid"] == "v"
+
+
+def test_remove_ocr_through_the_manager(client, tmp_path):
+    volume = tmp_path / "manga/Vol"
+    volume.mkdir(parents=True)
+    Image.new("RGB", (60, 80)).save(volume / "1.png")
+    (tmp_path / "manga/Vol.mokuro").write_text("{}")
+    (tmp_path / "manga/_ocr_cpt/Vol").mkdir(parents=True)
+    assert "error" not in client.call("volume.removeOcr", path=str(volume))
+    assert sorted(p.name for p in (tmp_path / "manga").iterdir()) == ["Vol"] and (volume / "1.png").exists()
+    assert "Not a library volume" in client.call("volume.removeOcr", path=str(tmp_path))["error"]
+
+
+def test_numbering_through_the_manager(client, tmp_path):
+    paths = []
+    for name in ("b", "a"):
+        volume = tmp_path / "manga/S" / name
+        volume.mkdir(parents=True)
+        Image.new("RGB", (60, 80)).save(volume / "1.png")
+        paths.append(str(volume))
+    result = client.call("library.renameMany", renames=[{"path": paths[0], "name": "S - Volume 1"}, {"path": paths[1], "name": "S - Volume 2"}])
+    assert [Path(p).name for p in result["result"]] == ["S - Volume 1", "S - Volume 2"]
+    assert sorted(p.name for p in (tmp_path / "manga/S").iterdir()) == ["S - Volume 1", "S - Volume 2"]
+
+
+def test_moving_several_volumes_is_one_request(client, tmp_path):
+    paths = []
+    for name in ("A", "B", "C"):
+        volume = tmp_path / "manga/Old" / name
+        volume.mkdir(parents=True)
+        Image.new("RGB", (60, 80)).save(volume / "1.png")
+        paths.append(str(volume))
+    (tmp_path / "manga/New/C").mkdir(parents=True)
+    Image.new("RGB", (60, 80)).save(tmp_path / "manga/New/C/1.png")
+    result = client.call("library.moveMany", moves=[{"path": p, "name": Path(p).name, "title": "New"} for p in paths])["result"]
+    assert [list(r) for r in result] == [["path"], ["path"], ["conflict"]]
+    assert sorted(p.name for p in (tmp_path / "manga/New").iterdir()) == ["A", "B", "C"]

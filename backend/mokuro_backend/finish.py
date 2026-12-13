@@ -1,31 +1,15 @@
-"""Writes a volume's .mokuro and .html from finished _ocr pages, without torch.
+"""Writes a volume's .mokuro and .html from finished _ocr_cpt pages, without torch.
 With --html, writes only the .html, from an existing .mokuro.
 
-mokuro's own code does the writing. Importing it normally pulls in torch through
-the package's __init__ and the OCR module, so those two are replaced by stand-ins.
+Our mokuro fork's own code does the writing: its package, file handling and viewer
+import no torch (the base environment has none). test_installer.py checks that.
 Run as its own process: `python -m mokuro_backend.finish [--html] <volume folder>`.
 """
 from __future__ import annotations
 
 import sys
 import tempfile
-from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
-from types import ModuleType
-
-
-def import_mokuro_without_torch() -> None:
-    folder = Path(find_spec("mokuro").origin).parent
-    package = ModuleType("mokuro")
-    package.__path__ = [str(folder)]
-    sys.modules["mokuro"] = package
-    spec = spec_from_file_location("mokuro._version", folder / "_version.py")
-    version = module_from_spec(spec)
-    spec.loader.exec_module(version)
-    package.__version__ = version.__version__
-    ocr = ModuleType("mokuro.manga_page_ocr")
-    ocr.MangaPageOcr = None
-    sys.modules["mokuro.manga_page_ocr"] = ocr
 
 
 def write_html(folder: Path) -> None:
@@ -37,7 +21,7 @@ def write_html(folder: Path) -> None:
     collection.add_path_in(folder)
     volume = next(iter(collection))
     pages = {Path(page["img_path"]).with_suffix(""): page for page in volume.mokuro_data["pages"]}
-    # mokuro builds the page from its _ocr files, which an imported volume doesn't have.
+    # mokuro builds the page from its _ocr_cpt files, which an imported volume doesn't have.
     with tempfile.TemporaryDirectory() as cache:
         Volume.path_ocr_cache = Path(cache)
         for key, image in volume.get_img_paths().items():
@@ -50,7 +34,6 @@ def write_html(folder: Path) -> None:
 
 
 def main() -> None:
-    import_mokuro_without_torch()
     if sys.argv[1] == "--html":
         write_html(Path(sys.argv[2]))
         return

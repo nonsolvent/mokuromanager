@@ -28,7 +28,7 @@ esac
 
 def pins(name):
     lines = (REQUIREMENTS / f"{name}.txt").read_text().splitlines()
-    # bokuno comes from its GitHub repo (a URL, not a version): test_manager checks it.
+    # bokuno, our mokuro fork and manga-ocr-cpt come from GitHub (URLs, not versions): checked below and in test_manager.
     return dict(line.split("==") for line in lines if not line.startswith("#") and " @ " not in line)
 
 
@@ -38,7 +38,9 @@ def test_package_lists_match_the_development_environment():
     cuda, cpu, torch = pins("cuda"), pins("cpu"), pins("cpu-torch")
     assert cuda == {k: here[k] for k in cuda}
     # bokuno: pure Python, for the manager (base.txt); its OCR packages are never in mokurovenv.
-    assert set(here) - set(cuda) == {"pip", "pytest", "pluggy", "iniconfig", "tkinterdnd2", "rarfile", "bokuno"}
+    assert set(here) - set(cuda) == {
+        "pip", "pytest", "pluggy", "iniconfig", "tkinterdnd2", "rarfile", "bokuno", "mokuro", "manga-ocr-cpt"
+    }
     assert cpu.items() <= cuda.items()
     assert torch == {k: cuda[k] + "+cpu" for k in ("torch", "torchvision")}
     gpu_only = set(cuda) - set(cpu) - set(torch)
@@ -160,12 +162,40 @@ def test_new_package_list_is_offered_as_an_update(setup):
     assert setup.status()["parts"]["colab"]["outdated"]
 
 
+def url_pins(name):
+    lines = (REQUIREMENTS / f"{name}.txt").read_text().splitlines()
+    return dict(line.split(" @ ") for line in lines if " @ " in line and not line.startswith("bokuno"))
+
+
+def test_every_list_pins_the_same_fork_and_recognizer_commits():
+    from importlib.metadata import distribution
+
+    cpu, cuda, base = url_pins("cpu"), url_pins("cuda"), url_pins("base")
+    assert cpu == cuda and set(cpu) == {"mokuro", "manga-ocr-cpt"} and base == {"mokuro": cpu["mokuro"]}
+    assert cpu["mokuro"].startswith("https://github.com/nonsolvent/mokuro/archive/")
+    assert cpu["manga-ocr-cpt"].startswith("https://github.com/muscgab/manga-ocr-CPT/archive/")
+    for name, url in cpu.items():
+        assert len(url.rsplit("/", 1)[1]) == len("0" * 40 + ".tar.gz")
+        # The development environment runs the same commits.
+        assert json.loads(distribution(name).read_text("direct_url.json"))["url"] == url
+
+
+def test_the_apps_legacy_model_pins_match_the_fork():
+    from mokuro import stamp
+
+    assert (models.LEGACY_REPO, models.LEGACY_REVISION) == (stamp.MODEL, stamp.REVISION)
+    assert models.LEGACY_ENGINE_ID == stamp.ENGINE["id"]
+
+
 def test_files_written_without_torch_match_mokuros(tmp_path):
     from PIL import Image
 
+    from mokuro.stamp import ENGINE
+
     page = {
-        "version": "0.2.2", "img_width": 60, "img_height": 80,
+        "version": "0.4.0", "img_width": 60, "img_height": 80,
         "blocks": [{"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [[[1.0, 2.0], [3.0, 2.0], [3.0, 9.0], [1.0, 9.0]]], "lines": ["漫画<&"]}],
+        "ocr_engine": ENGINE,
     }
     outputs = []
     original = (
@@ -181,7 +211,7 @@ def test_files_written_without_torch_match_mokuros(tmp_path):
     for name, code in (("original", original), ("finish", blocked)):
         volume = tmp_path / name / "S/巻 1"
         (volume / "sub").mkdir(parents=True)
-        cache = volume.parent / "_ocr" / volume.name
+        cache = volume.parent / "_ocr_cpt" / volume.name
         (cache / "sub").mkdir(parents=True)
         for image in ("1.png", "10.png", "2.png", "sub/1.png"):
             Image.new("RGB", (60, 80)).save(volume / image)

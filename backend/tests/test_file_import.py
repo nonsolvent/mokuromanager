@@ -246,3 +246,34 @@ def test_rar_on_a_mac_without_other_tools(tmp_path, monkeypatch, macos_can_read_
         assert tree(tmp_path / "manga") == {"R/1.png", "R/2.png"} and not errors
     else:
         assert not tree(tmp_path / "manga") and "Install unar" in errors[0]
+
+
+def test_keep_existing_imports_only_what_is_new(tmp_path):
+    manga = tmp_path / "manga"
+    write(manga / "A/1.png", "old A")
+    write(manga / "A.mokuro", "{}")
+    write(manga / "S/V1/1.png", "old V1")
+    write(tmp_path / "in/A/1.png", "new A")
+    write(tmp_path / "in/B/1.png", "B")
+    write(tmp_path / "in/S/V1/1.png", "new V1")
+    write(tmp_path / "in/S/V2/1.png", "V2")
+    loose = write(tmp_path / "loose.png")
+
+    prepared = file_import.prepare_import(
+        [tmp_path / "in/A", tmp_path / "in/B", tmp_path / "in/S", loose], tmp_path
+    )
+    assert {c["name"] for c in prepared.conflicts()} == {"A", "S", "S/V1"}
+    assert prepared.apply(keep_existing=True) == []
+
+    files = tree(manga)
+    unnamed = {f for f in files if f.startswith("unnamed_volume_")}
+    assert files - unnamed == {"A/1.png", "A.mokuro", "B/1.png", "S/V1/1.png", "S/V2/1.png"} and len(unnamed) == 1
+    assert (manga / "A/1.png").read_text() == "old A" and (manga / "S/V1/1.png").read_text() == "old V1"
+    assert not list(file_import.imports_root(tmp_path).iterdir())
+
+
+def test_replace_is_still_the_default(tmp_path):
+    write(tmp_path / "manga/A/1.png", "old")
+    write(tmp_path / "in/A/1.png", "new")
+    do_import([tmp_path / "in/A"], tmp_path)
+    assert (tmp_path / "manga/A/1.png").read_text() == "new"

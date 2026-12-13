@@ -6,8 +6,8 @@
   const losesOcr = $derived(conflicts.some((c) => c.ocrFiles > 0));
 </script>
 
-<Dialog title="Replace what's already in your library?" onclose={() => app.cancelImport()}>
-  <p class="muted">These folders will be deleted and replaced by this import:</p>
+<Dialog title="Some of this is already in your library" onclose={() => app.cancelImport()}>
+  <p class="muted">These folders are already there. Keep them and import only the rest, or replace them with this import:</p>
   <ul>
     {#each conflicts as conflict (conflict.path)}
       <li>
@@ -17,10 +17,11 @@
     {/each}
   </ul>
   {#if losesOcr}
-    <p class="warning">This also deletes finished OCR output in these folders.</p>
+    <p class="warning">Replacing also deletes finished OCR output in these folders.</p>
   {/if}
   {#snippet actions()}
-    <button class="btn" onclick={() => app.cancelImport()}>Keep existing</button>
+    <button class="btn" onclick={() => app.cancelImport()}>Cancel import</button>
+    <button class="btn" onclick={() => app.confirmImport(true)}>Keep existing</button>
     <button class="btn primary" onclick={() => app.confirmImport()}>Replace</button>
   {/snippet}
 </Dialog>

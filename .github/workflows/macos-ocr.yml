@@ -9,6 +9,7 @@ on:
       - backend/mokuro_backend/ocr_*.py
       - backend/mokuro_backend/protocol.py
       - backend/tests/ocr_sample/**
+      - .github/workflows/macos-ocr.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,7 +35,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           PY="$RUNNER_TEMP/work/data/envs/local/bin/python"
+          # bokuno is in the base env in the app; the tests also need it here (the Fast viewer, finishing Fast volumes).
           "$RUNNER_TEMP/uv/uv" pip install --python "$PY" pytest rarfile==$(sed -n 's/^rarfile==//p' backend/requirements/base.txt)
+          "$RUNNER_TEMP/uv/uv" pip install --python "$PY" --no-deps "$(grep '^bokuno @ ' backend/requirements/base.txt)"
           # The package list test compares with the Linux development environment.
           "$PY" -m pytest backend/tests -q -p no:cacheprovider --deselect backend/tests/test_installer.py::test_package_lists_match_the_development_environment 2>&1 | tee pytest.txt || true
           grep -E '^(FAILED|ERROR)' pytest.txt | head -8 | sed 's/^/::error::/' || true

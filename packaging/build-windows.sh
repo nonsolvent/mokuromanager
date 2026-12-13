@@ -24,7 +24,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache/home -e CARGO_HOME=/cache/
     rm -rf $P/tcl $P/include $P/libs $P/Scripts $P/Lib/test $P/Lib/idlelib $P/Lib/tkinter $P/Lib/turtledemo $P/Lib/ensurepip \
         $P/Lib/site-packages $P/DLLs/tcl*.dll $P/DLLs/tk*.dll $P/DLLs/_tkinter.pyd
     /opt/uv pip install --target $P/Lib/site-packages --python-platform x86_64-pc-windows-msvc --python-version 3.11 \
-        --no-deps --only-binary :all: --no-binary yattag -r /src/backend/requirements/base.txt -r /src/backend/requirements/windows.txt
+        --no-deps --only-binary :all: --no-binary yattag --no-binary bokuno -r /src/backend/requirements/base.txt -r /src/backend/requirements/windows.txt
     rm -rf $P/Lib/site-packages/bin
     cp -r /src/backend/mokuro_backend /src/backend/requirements windows/backend/
     cp /opt/uv.exe windows/

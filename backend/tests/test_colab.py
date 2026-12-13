@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mokuro_backend import colab as colab_module
+from mokuro_backend import models
 from mokuro_backend.colab import Cancelled, Colab, ColabError, PageError
 from mokuro_backend.ocr_service import OcrService
 
@@ -52,7 +53,12 @@ elif command == "exec":
         emit("log", text="Downloading model")
         emit("ready")
         count = 0
-        for part in eval(re.search(r"parts = .*?, (\\[.*\\])", code).group(1)):
+        found = re.search(r"job, parts, worker, args = '[^']*', (\\[[^\\]]*\\]), '([^']*)', (\\[[^\\]]*\\])", code)
+        worker, worker_args = found.group(2), eval(found.group(3))
+        with (root / "workers").open("a") as f:
+            f.write(worker + " " + " ".join(worker_args) + "\\n")
+        stamp = dict(id="bokuno", model_revision={revision!r}) if worker == "colab_fast_worker.py" else None
+        for part in eval(found.group(1)):
             for name in sorted(zipfile.ZipFile(root / "remote" / part).namelist()):
                 if mode == "hang":
                     time.sleep(60)
@@ -61,7 +67,10 @@ elif command == "exec":
                     sys.exit(0)
                 if mode == "drop" and count == 1:
                     sys.exit("Connection was lost.")
-                emit("page", page=Path(name).stem, text=json.dumps(dict(blocks=[], name=name)))
+                page = dict(blocks=[], name=name)
+                if stamp:
+                    page["ocr_engine"] = stamp
+                emit("page", page=Path(name).stem, text=json.dumps(page))
                 count += 1
         emit("done")
     if mode == "slow-exit":
@@ -77,7 +86,7 @@ def fake(tmp_path):
     root = tmp_path / "fake"
     (root / "remote").mkdir(parents=True)
     cli = root / "colab"
-    cli.write_text(FAKE_CLI.format(python=sys.executable, root=str(root)))
+    cli.write_text(FAKE_CLI.format(python=sys.executable, root=str(root), revision=models.FAST_REVISION))
     cli.chmod(0o755)
     state = tmp_path / "state"
     state.mkdir()
@@ -96,10 +105,10 @@ def volume(tmp_path):
     return folder
 
 
-def process(colab, folder):
+def process(colab, folder, engine="legacy", machine="gpu"):
     states, pages = [], []
     colab.begin()
-    colab.process_volume(folder, states.append, lambda *a: None, lambda *a: pages.append(a))
+    colab.process_volume(folder, states.append, lambda *a: None, lambda *a: pages.append(a), engine, machine)
     return states, pages
 
 
@@ -200,7 +209,7 @@ def test_log_shows_each_step(fake, volume):
     fake.emit = lambda event, /, **data: events.append(event)
     process(fake, volume)
     log = "\n".join(fake.logs())
-    for text in ("free T4 machine", "Uploading part 1 of 1 (4 pages", "Downloading model", "Finished page 4 of 4"):
+    for text in ("free T4 GPU machine", "Uploading part 1 of 1 (4 pages", "Downloading model", "Finished page 4 of 4"):
         assert text in log
     assert "blocks" not in log and "alive" not in log
     assert "colab.alive" in events and "colab.log" in events
@@ -264,7 +273,7 @@ def test_remote_code_streams_output_and_heartbeats(tmp_path):
     with zipfile.ZipFile(tmp_path / "p.zip", "w") as zf:
         zf.writestr("000000.png", "x")
         zf.writestr("000001.png", "x")
-    result = remote(colab_module.RUN_CODE.format(job="mm_job", parts=["p.zip"]))
+    result = remote(colab_module.RUN_CODE.format(job="mm_job", parts=["p.zip"], worker="colab_worker.py", args=[]))
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     by_event = {m["event"]: m["data"] for m in messages}
     assert json.loads(by_event["page"]["text"]) == {"blocks": ["漫画"]}
@@ -370,3 +379,151 @@ def test_crash_leftovers_are_cleaned_up(fake):
     fake.clean_up_after_crash()
     wait_for(lambda: (fake.fake / "calls").exists() and "stop -s mokuro-old" in (fake.fake / "calls").read_text())
     assert not (fake.state_dir / "upload-x").exists()
+
+
+def new_calls(colab):
+    return [line for line in (colab.fake / "calls").read_text().splitlines() if line.startswith("new")]
+
+
+def test_fast_model_on_a_cpu_machine(fake, volume):
+    from mokuro_backend.layout import REQUIREMENTS
+
+    states, pages = process(fake, volume, "fast", "cpu")
+    assert pages[-1] == (4, 4)
+    assert "--gpu" not in new_calls(fake)[0]  # no accelerator: a CPU machine
+    remote = fake.fake / "remote"
+    assert (remote / "mm_requirements.txt").read_bytes() == (REQUIREMENTS / "fast.txt").read_bytes()
+    assert "nonsolvent/bokuno/archive/" in (remote / "mm_requirements.txt").read_text()  # bokuno from GitHub
+    assert not list(remote.glob("*.whl"))
+    assert {"colab_fast_worker.py", "colab_worker.py", "protocol.py"} <= {p.name for p in remote.iterdir()}
+    assert not (remote / "ocr_engine.py").exists()
+    assert (fake.fake / "workers").read_text() == "colab_fast_worker.py cpu 1\n"
+    cache = volume.parent / "_ocr_bokuno" / volume.name
+    assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*.json")) == [
+        "1.json", "10.json", "2.json", "extra/1.json",
+    ]
+    assert not (volume.parent / "_ocr").exists()  # mokuro's cache stays untouched
+    assert "free CPU machine" in "\n".join(fake.logs())
+
+
+def test_fast_model_on_the_gpu_installs_the_cuda_build_and_insists_on_the_gpu(fake, volume):
+    from mokuro_backend.layout import REQUIREMENTS
+
+    process(fake, volume, "fast", "gpu")
+    assert "--gpu T4" in new_calls(fake)[0]
+    assert (fake.fake / "remote/mm_requirements.txt").read_bytes() == (REQUIREMENTS / "fast-cuda.txt").read_bytes()
+    assert (fake.fake / "workers").read_text() == "colab_fast_worker.py cuda 1\n"
+
+
+def test_legacy_model_always_gets_a_gpu(fake, volume):
+    process(fake, volume, "legacy", "cpu")
+    assert "--gpu T4" in new_calls(fake)[0]
+    assert (fake.fake / "workers").read_text() == "colab_worker.py \n"
+
+
+def test_a_job_of_another_kind_gets_a_new_machine_and_the_same_kind_reuses_it(fake, volume, tmp_path):
+    others = []
+    for name in ("B", "C", "D"):
+        folder = tmp_path / "manga" / name
+        folder.mkdir(parents=True)
+        (folder / "1.png").write_bytes(b"x")
+        others.append(folder)
+    process(fake, volume, "legacy", "gpu")
+    process(fake, others[0], "fast", "gpu")
+    process(fake, others[1], "fast", "gpu")
+    process(fake, others[2], "fast", "cpu")
+    calls = fake.calls()
+    assert calls.count("new") == 3 and calls.count("stop") == 2
+    assert fake.kind == ("fast", "cpu")
+
+
+def test_fast_resume_only_counts_pages_of_the_same_model(fake, volume):
+    cache = volume.parent / "_ocr_bokuno" / volume.name
+    cache.mkdir(parents=True)
+    good = {"blocks": ["kept"], "ocr_engine": {"id": "bokuno", "model_revision": models.FAST_REVISION}}
+    (cache / "1.json").write_text(json.dumps(good))
+    (cache / "2.json").write_text(json.dumps({"blocks": [], "ocr_engine": {"id": "bokuno", "model_revision": "old"}}))
+    _, pages = process(fake, volume, "fast", "cpu")
+    assert pages[0] == (1, 4)
+    assert json.loads((cache / "1.json").read_text()) == good
+    assert json.loads((cache / "2.json").read_text())["ocr_engine"]["model_revision"] == models.FAST_REVISION
+
+
+def test_fast_colab_volume_is_finished_here_from_the_wheel_without_onnx(tmp_path):
+    """After Colab, bokuno writes .mokuro and .html from the cached pages, with the manager's Python."""
+    from PIL import Image
+
+    from mokuro_backend.ocr_service import Job
+
+    volume = tmp_path / "manga/S/巻 1"
+    volume.mkdir(parents=True)
+    cache = volume.parent / "_ocr_bokuno" / volume.name
+    cache.mkdir(parents=True)
+    for name in ("1.png", "2.png"):
+        Image.new("RGB", (60, 80)).save(volume / name)
+        page = {"version": "0.1.0", "img_width": 60, "img_height": 80, "blocks": [],
+                "ocr_engine": {"id": "bokuno", "model_revision": models.FAST_REVISION}}
+        (cache / name).with_suffix(".json").write_text(json.dumps(page))
+    service = OcrService(tmp_path / "log", lambda event, /, **data: None, lambda: None, Colab(tmp_path / "state"))
+    job = Job(path=str(volume), name=volume.name, target="colab", engine="fast")
+    service._write_outputs(job)
+    assert job.state == "done", (tmp_path / "log").read_text()
+    data = json.loads((volume.parent / "巻 1.mokuro").read_text(encoding="utf-8"))
+    assert [p["img_path"] for p in data["pages"]] == ["1.png", "2.png"]
+    assert (volume.parent / "巻 1.html").is_file()
+
+
+def test_pages_at_once_only_applies_to_the_fast_model_on_this_computer(service, volume, tmp_path):
+    service.enqueue(volume, "local", "fast", workers=3)
+    others = []
+    for name in ("B", "C"):
+        folder = tmp_path / "manga" / name
+        folder.mkdir()
+        (folder / "1.png").write_bytes(b"x")
+        others.append(folder)
+    service.enqueue(others[0], "local", "legacy", workers=3)
+    service.enqueue(others[1], "colab", "fast", "cpu", workers=1)
+    assert [j["workers"] for j in service.snapshot()] == [3, 1, 1]  # Legacy reads one page at a time
+    with pytest.raises(ValueError, match="at least 1"):
+        service.enqueue(tmp_path / "manga", "local", "fast", workers=0)
+
+
+def test_pages_at_once_on_colab_is_one_per_cpu_of_the_machine(fake, volume):
+    fake.begin()
+    fake.process_volume(volume, lambda *a: None, lambda *a: None, lambda *a: None, "fast", "cpu", 0)
+    assert (fake.fake / "workers").read_text() == "colab_fast_worker.py cpu 0\n"
+
+
+def test_colab_jobs_take_only_one_page_or_one_per_cpu(service, volume):
+    with pytest.raises(ValueError, match="On Colab"):
+        service.enqueue(volume, "colab", "fast", "cpu", workers=4)
+    service.enqueue(volume, "colab", "fast", "cpu", workers=0)
+    assert service.snapshot()[0]["workers"] == 0
+
+
+FAST_VENV = Path(colab_module.__file__).resolve().parents[2] / ".mokuromanager/fast-venv"
+
+
+@pytest.mark.skipif(not FAST_VENV.is_dir(), reason="no Fast environment in this project folder")
+@pytest.mark.parametrize("workers", ["1", "0"])
+def test_the_fast_colab_worker_reads_every_page(tmp_path, workers):
+    """Runs the script meant for the Colab machine here, with the real bokuno."""
+    import shutil
+    import subprocess
+
+    sample = Path(colab_module.__file__).resolve().parents[1] / "tests/ocr_sample/pages"
+    folder = tmp_path / "job"
+    folder.mkdir()
+    for i in range(4):
+        shutil.copy(sample / ("001.png" if i % 2 == 0 else "002.png"), folder / f"{i:06d}.png")
+    here = Path(colab_module.__file__).parent
+    result = subprocess.run(
+        [str(FAST_VENV / "bin/python"), str(here / "colab_fast_worker.py"), str(folder), "cpu", workers],
+        capture_output=True, text=True, timeout=120, cwd=tmp_path,
+    )
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    pages = {m["data"]["page"]: json.loads(m["data"]["text"]) for m in messages if m["event"] == "page"}
+    assert sorted(pages) == ["000000", "000001", "000002", "000003"], result.stdout[-2000:]
+    assert messages[-1]["event"] == "done"
+    assert all(p["ocr_engine"]["id"] == "bokuno" and p["blocks"] for p in pages.values())
+    assert pages["000000"]["blocks"] == pages["000002"]["blocks"]  # same page, same text, whichever worker read it

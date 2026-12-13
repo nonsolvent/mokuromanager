@@ -32,8 +32,8 @@ const volumes = titles.map(([title, name, pages, done], i) => ({
 export function mockTransport(): Transport {
   let emit: (line: string) => void = () => {};
   const event = (name: string, data: object) => emit(JSON.stringify({ event: name, data }));
-  const job = (i: number, state: string, done: number, total: number, error: string | null = null, target = "local") => ({
-    path: volumes[i].path, name: volumes[i].name, state, done, total, error, target, uploaded: 0, toUpload: 0, openColab: false,
+  const job = (i: number, state: string, done: number, total: number, error: string | null = null, target = "local", engine = "legacy", machine = "gpu") => ({
+    path: volumes[i].path, name: volumes[i].name, state, done, total, error, target, engine, machine, workers: 1, uploaded: 0, toUpload: 0, openColab: false,
   });
   const calls: string[] = [];
   const parts = new Set<string>();
@@ -42,7 +42,7 @@ export function mockTransport(): Transport {
   let signedIn = scenario === "colab" || scenario?.startsWith("installed");
   if (scenario?.startsWith("installed")) ["local", "colab"].forEach((part) => parts.add(part));
   const methods: Record<string, (p: any) => unknown> = {
-    "system.info": () => ({ managed: !!scenario?.startsWith("install"), library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup" }),
+    "system.info": () => ({ managed: !!scenario?.startsWith("install"), library: "/home/you/Apps/manga", libraryFound: true, device: "cpu", modelsReady: scenario !== "setup", physicalCores: 6, logicalCores: 12 }),
     "library.list": () => (scenario?.endsWith("empty") ? [] : volumes),
     "library.thumbs": ({ covers }) => {
       covers.forEach((c: string) => {
@@ -53,13 +53,17 @@ export function mockTransport(): Transport {
     "ocr.jobs": () => (scenario === "colab" ? [
       { ...job(2, "uploading", 0, 198, null, "colab"), uploaded: 64, toUpload: 198 }, job(4, "queued", 0, 0, null, "colab"),
       { ...job(5, "failed", 40, 176, "Colab couldn't start a GPU machine. Either this account hasn't accepted Colab's terms yet, or no machine is free. Google doesn't say which. If you've never used Colab, open it and accept the terms", "colab"), openColab: true },
-    ] : scenario === "busy" ? [job(2, "running", 73, 198), job(4, "queued", 0, 0), job(0, "done", 214, 214), job(5, "failed", 40, 176, "InvalidImage: 041.webp: Animation file, Corrupted file or Unsupported type")] : []),
+    ] : scenario === "busy" ? [job(2, "running", 73, 198), job(4, "queued", 0, 0), job(0, "done", 214, 214), job(5, "failed", 40, 176, "InvalidImage: 041.webp: Animation file, Corrupted file or Unsupported type")]
+      : scenario === "fast" ? [job(2, "running", 120, 198, null, "local", "fast"), job(4, "installing", 0, 0, null, "colab", "fast", "cpu"), job(5, "queued", 0, 0), job(8, "done", 240, 240, null, "local", "fast"),
+        { ...job(7, "done", 12, 12), name: "Some.Very.Long.Release.Name.Without.Spaces.Volume.v02" }] : []),
     "setup.status": () => ({
-      managed: true, working: null,
+      managed: true, working: scenario === "installing-fast" ? "fast" : null,
       parts: {
         local: { installed: parts.has("local") || parts.has("nvidia"), outdated: false },
         nvidia: { installed: parts.has("nvidia"), outdated: false, gpu: null, problem: "No NVIDIA driver found" },
         colab: { installed: parts.has("colab"), outdated: false },
+        fast: { installed: parts.has("fast") || parts.has("fastNvidia"), outdated: false },
+        fastNvidia: { installed: parts.has("fastNvidia"), outdated: false, gpu: null, problem: "No NVIDIA driver found" },
       },
     }),
     "setup.install": ({ part }) => {
@@ -76,10 +80,10 @@ export function mockTransport(): Transport {
     "import.prepare": () => ({ importId: "x", errors: [], conflicts: scenario === "conflict" ? [{ path: "/m", name: "よつばと!", files: 412, ocrFiles: 4 }] : [] }),
     "import.apply": () => ({ errors: [] }),
     "import.discard": () => null,
-    "ocr.enqueue": ({ path, target }) => {
-      calls.push(`enqueue ${path}`);
+    "ocr.enqueue": ({ path, target, engine, machine, workers }) => {
+      calls.push(`enqueue ${path} ${target} ${engine} ${machine} ${workers}`);
       const v = volumes.find((v) => v.path === path)!;
-      event("job.updated", { path, name: v.name, target, state: "queued", done: 0, total: 0, uploaded: 0, toUpload: 0, error: null });
+      event("job.updated", { path, name: v.name, target, engine, machine, state: "queued", done: 0, total: 0, uploaded: 0, toUpload: 0, error: null });
     },
     "volume.read": ({ path }) => { calls.push(`read ${path}`); },
     "volume.openInReader": ({ path }) => { calls.push(`openInReader ${path}`); },

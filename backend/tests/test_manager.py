@@ -200,3 +200,144 @@ def test_windows_opens_pages_by_path(monkeypatch, tmp_path):
     monkeypatch.setattr(manager.os, "startfile", opened.append, raising=False)
     manager.open_page(tmp_path / "テスト 第1巻.html")
     assert opened == [tmp_path / "テスト 第1巻.html"]
+
+
+def test_read_uses_bokunos_viewer_for_fast_model_volumes(client, tmp_path):
+    volume = tmp_path / "manga/S/巻 1"
+    volume.mkdir(parents=True)
+    Image.new("RGB", (60, 80)).save(volume / "1.png")
+    block = {"box": [1, 2, 30, 40], "vertical": True, "font_size": 12, "lines_coords": [], "lines": ["速い漫画"]}
+    page = {"version": "0.1.0", "img_width": 60, "img_height": 80, "blocks": [block], "img_path": "1.png"}
+    data = {"version": "0.1.0", "title": "S", "volume": "巻 1", "volume_uuid": "v", "ocr_engine": {"id": "bokuno"}, "pages": [page]}
+    (volume.parent / "巻 1.mokuro").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    assert "error" not in client.call("volume.read", path=str(volume))
+
+    html = (volume.parent / "巻 1.html").read_text(encoding="utf-8")
+    assert "速い漫画" in html and '"bokuno:" + data.id' in html
+    assert "mokuro" not in html.lower()  # no About text, no mokuro code
+
+
+def test_fast_jobs_need_the_fast_env_in_a_project_folder(client, tmp_path):
+    volume = tmp_path / "manga/S/V"
+    volume.mkdir(parents=True)
+    Image.new("RGB", (60, 80)).save(volume / "1.png")
+    reply = client.call("ocr.enqueue", path=str(volume), target="local", engine="fast")
+    assert "Fast model isn't set up" in reply["error"]
+
+
+def test_the_apps_fast_model_pins_match_bokuno():
+    import bokuno.models
+
+    from mokuro_backend import models
+
+    assert (models.FAST_REPO, models.FAST_REVISION) == (bokuno.models.REPO_ID, bokuno.models.REVISION)
+    assert models.FAST_FILES == bokuno.models.FILES
+
+
+def test_every_list_pins_the_same_bokuno_commit():
+    from importlib.metadata import distribution
+
+    from mokuro_backend.layout import REQUIREMENTS
+
+    lines = {
+        line for name in ("base", "fast", "fast-cuda")
+        for line in (REQUIREMENTS / f"{name}.txt").read_text().splitlines() if line.startswith("bokuno")
+    }
+    assert len(lines) == 1
+    url = lines.pop().split(" @ ")[1]
+    assert "github.com/nonsolvent/bokuno/archive/" in url and len(url.rsplit("/", 1)[1]) == len("0" * 40 + ".tar.gz")
+    # The development environment runs the same bokuno.
+    assert json.loads(distribution("bokuno").read_text("direct_url.json"))["url"] == url
+
+
+FAST_VENV = BACKEND.parent / ".mokuromanager/fast-venv"
+
+
+@pytest.mark.skipif(not FAST_VENV.is_dir(), reason="no Fast environment in this project folder")
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_fast_model_job_writes_mokuro_and_html_without_touching_mokuros_cache(tmp_path, workers):
+    import shutil
+    import time
+
+    (tmp_path / ".mokuromanager").mkdir()
+    (tmp_path / ".mokuromanager/fast-venv").symlink_to(FAST_VENV)
+    volume = tmp_path / "manga/Sample/巻 1"
+    shutil.copytree(BACKEND / "tests/ocr_sample/pages", volume)
+    client = Client(tmp_path)
+    try:
+        assert "error" not in client.call("ocr.enqueue", path=str(volume), target="local", engine="fast", workers=workers)
+        deadline = time.monotonic() + 120
+        job = None
+        while time.monotonic() < deadline:
+            job = next(j for j in client.call("ocr.jobs")["result"] if j["path"] == str(volume))
+            if job["state"] in ("done", "failed"):
+                break
+            time.sleep(0.5)
+        assert job["state"] == "done", job
+        assert job["engine"] == "fast" and job["workers"] == workers
+        data = json.loads((volume.parent / "巻 1.mokuro").read_text(encoding="utf-8"))
+        assert data["ocr_engine"]["id"] == "bokuno" and len(data["pages"]) == 2
+        texts = {line for page in data["pages"] for block in page["blocks"] for line in block["lines"]}
+        assert "今日はとても" in texts
+        assert (volume.parent / "巻 1.html").is_file()
+        assert (volume.parent / "_ocr_bokuno/巻 1").is_dir() and not (volume.parent / "_ocr").exists()
+        assert any(e["event"] == "system.device" and e["data"]["device"] == "cpu" for e in client.events)
+    finally:
+        client.process.stdin.close()
+        client.process.wait(timeout=10)
+    # Closing the app leaves no worker behind, nor any of the page workers.
+    assert wait_until(lambda: not processes_using(tmp_path)), processes_using(tmp_path)
+
+
+def processes_using(folder: Path, but_not: str = "mokuro_backend.manager") -> list[str]:
+    """Command lines of running processes that mention the folder (Linux), apart from the manager."""
+    found = []
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            text = cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if str(folder) in text and but_not not in text:
+            found.append(text)
+    return found
+
+
+def wait_until(condition, seconds=10.0) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.2)
+    return condition()
+
+
+@pytest.mark.skipif(not FAST_VENV.is_dir() or not Path("/proc").is_dir(), reason="needs the Fast environment and /proc")
+def test_cancelling_a_fast_job_with_pages_at_once_stops_every_page_worker(tmp_path):
+    import shutil
+
+    (tmp_path / ".mokuromanager").mkdir()
+    (tmp_path / ".mokuromanager/fast-venv").symlink_to(FAST_VENV)
+    volume = tmp_path / "manga/S/V"
+    volume.mkdir(parents=True)
+    for i in range(60):
+        shutil.copy(BACKEND / "tests/ocr_sample/pages/001.png", volume / f"{i:03d}.png")
+    client = Client(tmp_path)
+    try:
+        assert "error" not in client.call("ocr.enqueue", path=str(volume), target="local", engine="fast", workers=3)
+        cache = volume.parent / "_ocr_bokuno/V"
+        assert wait_until(lambda: cache.is_dir() and len(list(cache.iterdir())) >= 3, 60)
+        # Pages are saved as they finish, not all at the end (a bug once), so this is mid-volume.
+        job = next(j for j in client.call("ocr.jobs")["result"] if j["path"] == str(volume))
+        assert job["state"] == "running" and job["done"] < job["total"] == 60, job
+        assert len(processes_using(tmp_path)) >= 4  # the worker and its 3 page workers (and a tracker)
+        client.call("ocr.cancel", path=str(volume))
+        assert wait_until(lambda: not processes_using(tmp_path)), processes_using(tmp_path)
+        # The job is marked a moment after its processes are gone, when the app sees the worker's output close.
+        state = lambda: next(j for j in client.call("ocr.jobs")["result"] if j["path"] == str(volume))["state"]
+        assert wait_until(lambda: state() == "cancelled", 5), state()
+    finally:
+        client.process.stdin.close()
+        client.process.wait(timeout=10)

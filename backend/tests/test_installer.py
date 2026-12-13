@@ -28,7 +28,8 @@ esac
 
 def pins(name):
     lines = (REQUIREMENTS / f"{name}.txt").read_text().splitlines()
-    return dict(line.split("==") for line in lines if not line.startswith("#"))
+    # bokuno comes from its GitHub repo (a URL, not a version): test_manager checks it.
+    return dict(line.split("==") for line in lines if not line.startswith("#") and " @ " not in line)
 
 
 def test_package_lists_match_the_development_environment():
@@ -36,7 +37,8 @@ def test_package_lists_match_the_development_environment():
     here["opencv-python-headless"] = here.pop("opencv-python")
     cuda, cpu, torch = pins("cuda"), pins("cpu"), pins("cpu-torch")
     assert cuda == {k: here[k] for k in cuda}
-    assert set(here) - set(cuda) == {"pip", "pytest", "pluggy", "iniconfig", "tkinterdnd2", "rarfile"}
+    # bokuno: pure Python, for the manager (base.txt); its OCR packages are never in mokurovenv.
+    assert set(here) - set(cuda) == {"pip", "pytest", "pluggy", "iniconfig", "tkinterdnd2", "rarfile", "bokuno"}
     assert cpu.items() <= cuda.items()
     assert torch == {k: cuda[k] + "+cpu" for k in ("torch", "torchvision")}
     gpu_only = set(cuda) - set(cpu) - set(torch)
@@ -72,8 +74,17 @@ def setup(tmp_path, monkeypatch):
     (tmp_path / "mode").write_text("")
     layout = Layout.installed(tmp_path / "data", tmp_path / "c.json", tmp_path / "manga", uv)
     layout.data.mkdir()
-    ocr = SimpleNamespace(local_in_use=lambda: False, colab_in_use=lambda: False, stop_idle_worker=lambda: None, release_colab=lambda: None)
+    ocr = SimpleNamespace(
+        local_in_use=lambda engine=None: False, colab_in_use=lambda: False,
+        stop_idle_worker=lambda engine=None: None, release_colab=lambda: None,
+    )
     monkeypatch.setattr(models, "models_ready", lambda: True)
+    monkeypatch.setattr(models, "fast_model_ready", lambda: True)
+    # Removing deletes model files: never the real ones in ~/.cache.
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(models, "DETECTOR_PATH", tmp_path / "detector/comictextdetector.pt")
+    monkeypatch.setattr(models, "legacy_repo_dir", lambda: hub / "legacy")
+    monkeypatch.setattr(models, "fast_repo_dir", lambda: hub / "fast")
     monkeypatch.setattr(installer_module, "MACOS", False)
     monkeypatch.setattr(installer_module.shutil, "disk_usage", lambda p: SimpleNamespace(free=100e9))
     result = Installer(layout, lambda event, /, **data: None, ocr, SimpleNamespace(email=None))
@@ -193,7 +204,40 @@ def test_windows_lists_match_the_others():
 
 def test_macs_are_not_offered_nvidia(setup, monkeypatch):
     monkeypatch.setattr(installer_module, "MACOS", True)
-    assert set(setup.status()["parts"]) == {"local", "colab"}
+    assert set(setup.status()["parts"]) == {"local", "colab", "fast"}
+
+
+def test_fast_model_installs_beside_legacy_and_removes_only_its_own(setup):
+    with pytest.raises(ValueError, match="Fast model isn't set up"):
+        setup.check_ready("local", "fast")
+    setup.install("fast")
+    assert "fast.txt" in setup.calls() and "whl/cpu" not in setup.calls()
+    setup.check_ready("local", "fast")
+    with pytest.raises(ValueError, match="Local processing isn't set up"):
+        setup.check_ready("local")  # the Legacy model is a separate install
+    assert part(setup, "fast") and not part(setup, "local") and not part(setup, "fastNvidia")
+    setup.install("fastNvidia")
+    assert "fast-cuda.txt" in setup.calls()
+    assert part(setup, "fast") and part(setup, "fastNvidia")
+    setup.remove("fastNvidia")
+    assert part(setup, "fast") and not part(setup, "fastNvidia")
+
+    setup.install("local")
+    legacy, fast = models.legacy_repo_dir(), models.fast_repo_dir()
+    for folder in (legacy, fast):
+        folder.mkdir(parents=True)
+    models.DETECTOR_PATH.parent.mkdir(parents=True)
+    models.DETECTOR_PATH.write_text("x")
+    setup.remove("local")
+    assert not legacy.exists() and not models.DETECTOR_PATH.exists() and fast.exists()
+    assert part(setup, "fast")
+    setup.remove("fast")
+    assert not fast.exists() and not list(setup.envs.iterdir())
+
+
+def test_colab_jobs_check_colab_even_with_the_fast_model(setup):
+    setup.install("colab")
+    setup.check_ready("colab", "fast")  # Colab always runs the Legacy model
 
 
 def test_mac_list_matches_the_others():

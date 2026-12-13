@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -84,18 +85,51 @@ def _holds_images(folder: Path) -> bool:
     return any(p.is_file() and p.suffix.lower() in COVER_EXTS for p in folder.rglob("*"))
 
 
+# Per-page OCR caches beside the volumes: mokuro's, and bokuno's (the Fast model), kept apart so
+# a volume never mixes pages from both.
+CACHE_DIRS = ("_ocr", "_ocr_bokuno")
+
+
+# bokuno's file handling and viewer need only the standard library and natsort, so the manager
+# runs them itself (bokuno is in its environment), without the Fast install. With every page
+# already in _ocr_bokuno (after Colab), process_volume loads no model.
+
+
+def write_bokuno_html(folder: Path) -> None:
+    from bokuno.html import write_html
+
+    write_html(folder)
+
+
+def finish_bokuno_volume(folder: Path) -> None:
+    from bokuno import Bokuno
+
+    Bokuno().process_volume(folder, html=True)
+
+
+def made_by_bokuno(folder: Path) -> bool:
+    """True for a .mokuro written by the Fast model, which stamps itself in it."""
+    try:
+        with mokuro_path(folder).open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    engine = data.get("ocr_engine") if isinstance(data, dict) else None
+    return isinstance(engine, dict) and engine.get("id") == "bokuno"
+
+
 def exclude_volume(folder: Path, manga_dir: Path) -> None:
     """Delete a volume and its OCR output from the library.
 
     A volume folder can also contain other volumes (manga/S/ next to manga/S/Vol1/).
-    Those stay, along with their .mokuro, .html and _ocr data.
+    Those stay, along with their .mokuro, .html and page caches.
     """
     children = {
-        item.name for item in folder.iterdir() if item.is_dir() and item.name != "_ocr" and _holds_images(item)
+        item.name for item in folder.iterdir() if item.is_dir() and item.name not in CACHE_DIRS and _holds_images(item)
     }
     for item in folder.iterdir():
         if item.is_dir():
-            if item.name not in children and not (item.name == "_ocr" and children):
+            if item.name not in children and not (item.name in CACHE_DIRS and children):
                 shutil.rmtree(item)
         elif not (item.stem in children and item.suffix.lower() in (".mokuro", ".html")):
             item.unlink()
@@ -104,14 +138,16 @@ def exclude_volume(folder: Path, manga_dir: Path) -> None:
 
     mokuro_path(folder).unlink(missing_ok=True)
     html_path(folder).unlink(missing_ok=True)
-    shutil.rmtree(folder.parent / "_ocr" / folder.name, ignore_errors=True)
+    for cache in CACHE_DIRS:
+        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
 
     # Don't leave an empty title folder behind.
     parent = folder.parent
     while True:
-        ocr = parent / "_ocr"
-        if ocr.is_dir() and not any(ocr.iterdir()):
-            ocr.rmdir()
+        for cache in CACHE_DIRS:
+            ocr = parent / cache
+            if ocr.is_dir() and not any(ocr.iterdir()):
+                ocr.rmdir()
         if parent == manga_dir or any(parent.iterdir()):
             break
         parent.rmdir()

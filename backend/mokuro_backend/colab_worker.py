@@ -35,14 +35,15 @@ def relay_output(channel: Channel, pipe: int) -> None:
                 channel.event("log", text=line.strip())
 
 
-def main() -> None:
+def main(work=None) -> None:
+    """work(channel) does the OCR; colab_fast_worker passes its own."""
     read_end, write_end = os.pipe()
     os.dup2(write_end, 2)
     channel = Channel()  # also points stdout at the pipe
     threading.Thread(target=relay_output, args=(channel, read_end), daemon=True).start()
     threading.Thread(target=send_heartbeats, args=(channel,), daemon=True).start()
     try:
-        run(channel)
+        (work or run)(channel)
     except Exception as e:
         channel.event("log", text=traceback.format_exc())
         channel.event("failed", error=f"{type(e).__name__}: {e}")

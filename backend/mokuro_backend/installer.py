@@ -21,12 +21,16 @@ from . import models
 from .colab import Colab
 from .layout import MACOS, REQUIREMENTS, WINDOWS, Layout, env_python
 from .ocr_service import OcrService
+from .processes import kill_tree
 
 PYTORCH_CPU = "https://download.pytorch.org/whl/cpu"
 PYTORCH_CUDA = "https://download.pytorch.org/whl/cu128"
 MIN_NVIDIA_DRIVER = 525  # the oldest that runs CUDA 12
+MIN_NVIDIA_DRIVER_FAST = 580  # the Fast model's ONNX Runtime uses CUDA 13
 
 CHECK_DICTIONARY = "import fugashi; fugashi.Tagger()"  # manga-ocr needs it, and only opens it when OCR starts
+# The Fast model's check also downloads its model files (23 MB), so an installed Fast env has them.
+CHECK_FAST = "import cv2, onnxruntime, pyclipper, bokuno.page; from bokuno import models; paths = models.model_paths()"
 
 # Per variant: environment folder, Python, [(requirements, extra uv arguments)], check, GB free needed.
 VARIANTS = {
@@ -40,6 +44,9 @@ VARIANTS = {
         f"import torch, torchvision, cv2, mokuro; {CHECK_DICTIONARY}; torch.zeros(1).cuda()", 18,
     ),
     "colab": ("colab", "3.12", [("colab-cli", [])], "import colab_cli.cli", 1),
+    # The Fast model: bokuno on ONNX Runtime. The lists pin bokuno to a commit of its GitHub repo.
+    "fast-cpu": ("fast", "3.11", [("fast", [])], CHECK_FAST, 1),
+    "fast-cuda": ("fast", "3.11", [("fast-cuda", [])], f"{CHECK_FAST}; models.session(paths.det, device='cuda')", 5),
 }
 if WINDOWS:
     # PyPI's torch is CPU-only there. PyTorch's own CUDA build includes the NVIDIA libraries.
@@ -49,10 +56,20 @@ if WINDOWS:
         *VARIANTS["cuda"][:2], [("cuda-torch-windows", ["--index-url", PYTORCH_CUDA]), *extras], *VARIANTS["cuda"][3:]
     )
     VARIANTS["colab"] = (*VARIANTS["colab"][:2], [("colab-cli-windows", [])], *VARIANTS["colab"][3:])
+    # ONNX Runtime needs msvcp140 too (copied beside it in _build, as for torch). Untested on Windows.
+    for name in ("fast-cpu", "fast-cuda"):
+        env, python, steps, check, gb = VARIANTS[name]
+        VARIANTS[name] = (env, python, [*steps, ("windows-runtime", [])], check, gb)
 if MACOS:
     # PyPI's torch is the Mac build. There are none for Intel Macs any more.
     VARIANTS["cpu"] = (*VARIANTS["cpu"][:2], [("torch-macos", []), ("cpu", [])], *VARIANTS["cpu"][3:])
-VARIANT_FOR = {"local": "cpu", "nvidia": "cuda", "colab": "colab"}
+VARIANT_FOR = {"local": "cpu", "nvidia": "cuda", "colab": "colab", "fast": "fast-cpu", "fastNvidia": "fast-cuda"}
+FAST_PARTS = ("fast", "fastNvidia")
+
+
+def engine_of(part: str) -> str:
+    return "fast" if part in FAST_PARTS else "legacy"
+
 
 
 class Cancelled(Exception):
@@ -81,17 +98,7 @@ def move_folder(source: Path, target: Path) -> None:
 
 def kill_with_helpers(process: subprocess.Popen) -> None:
     """uv builds some packages in processes of its own. Left running, they break the next attempt."""
-    if WINDOWS:
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):  # macOS says the latter about a group that just ended
-            pass
-    process.kill()
+    kill_tree(process)
 
 
 def folder_megabytes(folder: Path) -> int:
@@ -105,7 +112,7 @@ def folder_megabytes(folder: Path) -> int:
     return total // 1_000_000
 
 
-def nvidia_gpu() -> tuple[str | None, str | None]:
+def nvidia_gpu(min_driver: int = MIN_NVIDIA_DRIVER) -> tuple[str | None, str | None]:
     """(GPU name, why it can't be used)."""
     tool = shutil.which("nvidia-smi")
     if not tool:
@@ -119,8 +126,8 @@ def nvidia_gpu() -> tuple[str | None, str | None]:
         major = int(version.strip().split(".")[0])
     except (subprocess.TimeoutExpired, OSError, IndexError, ValueError):
         return None, "The NVIDIA driver isn't working"
-    if major < MIN_NVIDIA_DRIVER:
-        return name, f"The NVIDIA driver is too old ({version.strip()}). Version {MIN_NVIDIA_DRIVER} or newer is needed"
+    if major < min_driver:
+        return name, f"The NVIDIA driver is too old ({version.strip()}). Version {min_driver} or newer is needed"
     return name, None
 
 
@@ -162,17 +169,32 @@ class Installer:
             },
             "colab": {"installed": bool(colab), "outdated": bool(colab) and colab != fingerprint("colab")},
         }
+        fast = self._installed_as("fast")
+        fast_cuda = fast.startswith("fast-cuda ")
+        fast_current = fast == fingerprint("fast-cuda" if fast_cuda else "fast-cpu")
+        fast_ready = bool(fast) and models.fast_model_ready()
+        parts["fast"] = {"installed": fast_ready, "outdated": fast_ready and not fast_cuda and not fast_current}
+        if gpu and not problem:
+            # Same GPU, but CUDA 13 wants a newer driver than the Legacy model's CUDA 12.
+            problem = nvidia_gpu(MIN_NVIDIA_DRIVER_FAST)[1]
+        parts["fastNvidia"] = {
+            "installed": fast_ready and fast_cuda, "outdated": fast_ready and fast_cuda and not fast_current,
+            "gpu": gpu, "problem": problem,
+        }
         if MACOS:
-            del parts["nvidia"]  # PyTorch has no CUDA build for Macs, not even for external GPUs
+            # Neither PyTorch nor ONNX Runtime has a CUDA build for Macs, not even for external GPUs.
+            del parts["nvidia"], parts["fastNvidia"]
         return {"managed": True, "working": self.working, "parts": parts}
 
-    def check_ready(self, target: str) -> None:
+    def check_ready(self, target: str, engine: str = "legacy") -> None:
         if not self.layout.managed:
             return
-        if self.working and (self.working == "colab") == (target == "colab"):
+        env = "colab" if target == "colab" else "fast" if engine == "fast" else "local"
+        if self.working and VARIANTS[VARIANT_FOR[self.working]][0] == env:
             raise ValueError("Wait for the setup to finish first.")
-        if not self._installed_as("colab" if target == "colab" else "local"):
-            raise ValueError(f"{'Colab' if target == 'colab' else 'Local processing'} isn't set up yet.")
+        if not self._installed_as(env):
+            name = {"colab": "Colab", "fast": "Local processing with the Fast model", "local": "Local processing"}[env]
+            raise ValueError(f"{name} isn't set up yet.")
 
     # Changes
 
@@ -186,7 +208,7 @@ class Installer:
                 raise ValueError("Another setup step is still running.")
             self.working = part
             self.cancelled = False
-        in_use = self.ocr.colab_in_use() if part == "colab" else self.ocr.local_in_use()
+        in_use = self.ocr.colab_in_use() if part == "colab" else self.ocr.local_in_use(engine_of(part))
         if in_use:
             self.working = None
             raise ValueError("Wait for the running jobs to finish first.")
@@ -195,7 +217,14 @@ class Installer:
         self._begin(part)
         try:
             self._build(VARIANT_FOR[part])
-            if part != "colab" and not models.models_ready():
+            if part in FAST_PARTS:
+                if not models.fast_model_ready():  # deleted since the install, which downloads it
+                    self._say(part, "Downloading the OCR model")
+                    self._run(
+                        [env_python(self.envs / "fast"), "-c", "from bokuno import models; models.model_paths()"],
+                        "Could not download the OCR model",
+                    )
+            elif part != "colab" and not models.models_ready():
                 self._say(part, "Downloading the OCR models")
                 self._run([sys.executable, "-m", "mokuro_backend.models"], "Could not download the OCR models")
         except Cancelled:
@@ -206,8 +235,8 @@ class Installer:
 
     def remove(self, part: str) -> None:
         """Removing NVIDIA support goes back to the CPU version."""
-        if part == "nvidia":
-            self.install("local")
+        if part in ("nvidia", "fastNvidia"):
+            self.install("fast" if part == "fastNvidia" else "local")
             return
         self._begin(part)
         try:
@@ -215,9 +244,14 @@ class Installer:
                 self.ocr.release_colab()
                 if self.colab.email:
                     self.colab.disconnect()
+            elif part == "fast":
+                self.ocr.stop_idle_worker("fast")
+                shutil.rmtree(models.fast_repo_dir(), ignore_errors=True)
             else:
-                self.ocr.stop_idle_worker()
-                shutil.rmtree(self.layout.data / "models", ignore_errors=True)
+                # Only the Legacy model's files: the Fast model's live in the same folder.
+                self.ocr.stop_idle_worker("legacy")
+                models.DETECTOR_PATH.unlink(missing_ok=True)
+                shutil.rmtree(models.legacy_repo_dir(), ignore_errors=True)
             self._discard(self.envs / VARIANTS[VARIANT_FOR[part]][0])
         finally:
             self.working = None
@@ -307,14 +341,16 @@ class Installer:
                     "Could not install the packages",
                 )
             if WINDOWS:
-                # torch looks for the runtime here, not beside python.exe.
-                for dll in (staging / "Scripts").glob("msvcp140*.dll"):
-                    shutil.copy2(dll, staging / "Lib/site-packages/torch/lib")
+                # torch and ONNX Runtime look for the runtime beside themselves, not beside python.exe.
+                for folder in ("Lib/site-packages/torch/lib", "Lib/site-packages/onnxruntime/capi"):
+                    if (staging / folder).is_dir():
+                        for dll in (staging / "Scripts").glob("msvcp140*.dll"):
+                            shutil.copy2(dll, staging / folder)
             self._say(self.working, "Checking that it works")
             self._run([env_python(staging), "-c", check], "The installed packages don't work on this computer")
             (staging / ".installed").write_text(fingerprint(variant))
-            if env == "local":
-                self.ocr.stop_idle_worker()
+            if env in ("local", "fast"):
+                self.ocr.stop_idle_worker("fast" if env == "fast" else "legacy")
             self._discard(self.envs / env)
             move_folder(staging, self.envs / env)
         finally:

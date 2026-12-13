@@ -1,0 +1,43 @@
+# The Fast model (bokuno). Made with uv pip compile --universal --python-version 3.11 (see AGENTS.md). bokuno is pinned to a commit of github.com/nonsolvent/bokuno.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+colorama==0.4.6 ; sys_platform == 'win32'
+filelock==4.5.2
+flatbuffers==26.12.11
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
+httpcore==1.0.9
+httpx==0.29.0
+huggingface-hub==1.3.7
+idna==3.22
+markdown-it-py==4.3.0
+mdurl==0.1.2
+natsort==8.4.0
+numpy==2.4.2
+nvidia-cublas==13.11.0.59
+nvidia-cuda-nvrtc==13.5.79
+nvidia-cuda-runtime==13.5.76
+nvidia-cudnn-cu13==9.29.0.40
+nvidia-cufft==12.5.0.65
+nvidia-curand==10.4.5.76
+nvidia-nvjitlink==13.5.79
+onnxruntime-gpu==1.32.0
+opencv-python-headless==4.13.0.90
+packaging==26.4
+protobuf==7.37.0
+pyclipper==1.4.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+pyyaml==6.0.4
+rich==15.0.0
+shellingham==1.5.4
+tqdm==4.70.1
+typer==0.29.3
+typer-slim==0.24.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+bokuno @ https://github.com/nonsolvent/bokuno/archive/d98cfba357f2d710e87c7ec3264b980bd8b0b8dc.tar.gz

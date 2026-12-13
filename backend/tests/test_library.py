@@ -109,3 +109,30 @@ def test_excluding_a_folder_keeps_volumes_nested_inside_it(tmp_path):
 
     assert tree(manga) == {"S/Vol1/1.png", "S/Vol1.mokuro", "S/Vol1.html", "S/_ocr/Vol1/1.json"}
     assert [v["name"] for v in library.scan(manga)] == ["Vol1"]
+
+
+def test_exclude_also_removes_the_fast_models_page_cache(tmp_path):
+    manga = tmp_path / "manga"
+    png(manga / "Series/Vol1/1.png")
+    png(manga / "Series/Vol2/1.png")
+    for vol in ("Vol1", "Vol2"):
+        cache = manga / "Series/_ocr_bokuno" / vol
+        cache.mkdir(parents=True)
+        (cache / "1.json").write_text("{}")
+    library.exclude_volume(manga / "Series/Vol1", manga)
+    assert tree(manga) == {"Series/Vol2/1.png", "Series/_ocr_bokuno/Vol2/1.json"}
+    library.exclude_volume(manga / "Series/Vol2", manga)
+    assert list(manga.iterdir()) == []
+
+
+def test_volumes_made_by_the_fast_model_are_recognised(tmp_path):
+    folder = tmp_path / "S/V"
+    folder.mkdir(parents=True)
+    mokuro = tmp_path / "S/V.mokuro"
+    assert not library.made_by_bokuno(folder)
+    mokuro.write_text('{"version": "0.2.2", "pages": []}')
+    assert not library.made_by_bokuno(folder)
+    mokuro.write_text('{"version": "0.1.0", "ocr_engine": {"id": "bokuno"}, "pages": []}')
+    assert library.made_by_bokuno(folder)
+    mokuro.write_text("not json")
+    assert not library.made_by_bokuno(folder)

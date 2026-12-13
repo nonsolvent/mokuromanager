@@ -85,9 +85,8 @@
       <div class="buttons" bind:offsetWidth={buttonsWidth}>
         <button class="btn" onclick={addFiles}><Icon name="file" />Pick files</button>
         <button class="btn" onclick={addFolder}><Icon name="folder" />Pick folders</button>
-        {#if app.managed}
-          <button class="btn" onclick={() => (app.setupDialog = true)}>{app.setup.working ? "Setting up…" : "Setup"}</button>
-        {/if}
+        <!-- In a project folder Setup only has the model choice; packages are managed by hand there. -->
+        <button class="btn" onclick={() => (app.setupDialog = true)}>{app.setup.working ? "Setting up…" : "Setup"}</button>
         <button
           class="btn square"
           onclick={() => theme.toggle()}
@@ -97,7 +96,7 @@
       </div>
     </header>
 
-    {#if !app.modelsReady && !app.modelProgress && app.target === "local" && !app.managed}
+    {#if !app.modelsReady && !app.modelProgress && app.target === "local" && app.model === "legacy" && !app.managed}
       <div class="setup">
         <div>
           <strong>One setup step left</strong>

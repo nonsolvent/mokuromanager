@@ -15,13 +15,19 @@
 
   const usesThisComputer = $derived(app.jobs.some((j) => isActive(j) && j.target === "local"));
 
+  function where(job: Job) {
+    const place = job.target === "colab" ? "Colab" : "Local";
+    if (job.engine !== "fast") return place;
+    return job.target === "colab" && job.machine === "cpu" ? `${place}, Fast, CPU` : `${place}, Fast`;
+  }
+
   function detail(job: Job) {
     switch (job.state) {
       case "queued": return "Waiting";
-      case "starting": return "Starting a GPU machine";
-      case "installing": return "Installing mokuro. This takes a few minutes on each new machine.";
+      case "starting": return `Starting a ${job.machine === "cpu" ? "CPU" : "GPU"} machine`;
+      case "installing": return job.engine === "fast" ? "Installing the Fast model. This takes a minute or two on each new machine." : "Installing mokuro. This takes a few minutes on each new machine.";
       case "uploading": return `Uploading page ${job.uploaded} of ${job.toUpload}`;
-      case "loading": return "Loading OCR models";
+      case "loading": return job.engine === "fast" ? "Loading the Fast model" : "Loading OCR models";
       case "rendering": return "Writing reader files";
       case "cancelled": return "Cancelled. Progress is kept for next time.";
       case "failed": return job.target === "colab" ? `Paused: ${job.error}. Finished pages are kept.` : `Failed: ${job.error}. Finished pages are kept, so generating again resumes here.`;
@@ -63,14 +69,15 @@
             <button class="icon-btn" aria-label="Dismiss {job.name}" title="Dismiss" onclick={() => app.dismissJob(job)}><Icon name="x" size={16} /></button>
           {/if}
         </div>
-        <div class="small" class:muted={job.state !== "failed"} class:failed={job.state === "failed"} aria-live="polite">{#if isActive(job)}<strong>{job.target === "colab" ? "Colab" : "Local"}</strong>{" · "}{/if}{detail(job)}</div>
+        <div class="small" class:muted={job.state !== "failed"} class:failed={job.state === "failed"} aria-live="polite">{#if isActive(job)}<strong>{where(job)}</strong>{" · "}{/if}{detail(job)}</div>
         {#if job.state === "failed" && job.target === "colab"}
           {#if job.openColab}
             <div class="choices"><button class="btn" onclick={() => app.openColabSite()}>Open Colab in browser</button></div>
           {/if}
           <div class="choices">
-            <button class="btn" onclick={() => app.generate(job.path, "colab")}>Retry on Colab</button>
-            <button class="btn" onclick={() => app.generate(job.path, "local")}>Finish locally</button>
+            <!-- The same model: only it can resume the pages Colab finished. -->
+            <button class="btn" onclick={() => app.generate(job.path, "colab", job.engine, job.machine)}>Retry on Colab</button>
+            <button class="btn" onclick={() => app.generate(job.path, "local", job.engine)}>Finish locally</button>
           </div>
         {/if}
         {#if job.state === "running"}
@@ -102,7 +109,8 @@
   .head:hover { background: var(--surface-2); }
   .chevron { display: inline-grid; margin-left: auto; color: var(--ink-2); }
   .chevron.up { transform: rotate(180deg); }
-  .job { display: grid; gap: 4px; padding: 9px 10px; border-top: 1px solid var(--line); }
+  /* minmax(0, ...): a long volume name is cut with "…" instead of widening the job past the dock. */
+  .job { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 9px 10px; border-top: 1px solid var(--line); }
   .row { display: flex; align-items: center; gap: 6px; min-height: 28px; }
   .name { flex: 1; min-width: 0; font-weight: 500; }
   .link { color: var(--accent); font-weight: 700; padding: 2px 6px; border-radius: 5px; }

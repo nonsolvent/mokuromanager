@@ -24,6 +24,7 @@ from .colab import Colab
 from .installer import Installer
 from .layout import WINDOWS, Layout
 from .ocr_service import OcrService
+from .processes import physical_cores
 from .protocol import Channel, claim_stdin
 from .reader import ReaderServer, open_link
 
@@ -59,6 +60,7 @@ class Manager:
             on_finished=lambda: channel.event("library.changed"),
             colab=self.colab,
             local_python=layout.local_python,
+            fast_python=layout.fast_python,
         )
         self.reader = ReaderServer(self.state_dir)
         self.installer = Installer(layout, channel.event, self.ocr, self.colab)
@@ -106,9 +108,16 @@ class Manager:
             self.layout.set_library(Path(path))
         self.channel.event("library.changed")
 
-    def enqueue(self, path: str, target: str = "local") -> None:
-        self.installer.check_ready(target)
-        self.ocr.enqueue(self.volume(path), target)
+    def enqueue(
+        self, path: str, target: str = "local", engine: str = "legacy", machine: str = "gpu", workers: int = 1
+    ) -> None:
+        """machine: the Colab machine for the Fast model, "gpu" or "cpu". The Legacy model always uses the GPU.
+        workers: pages the Fast model reads at once. On Colab only 1, or 0 for as many as the machine has CPUs."""
+        self.installer.check_ready(target, engine)
+        local_fast = target == "local" and engine == "fast"
+        if local_fast and not self.layout.managed and not self.layout.fast_python.exists():
+            raise ValueError(f"The Fast model isn't set up in this project folder: {self.layout.fast_python} is missing.")
+        self.ocr.enqueue(self.volume(path), target, engine, machine, workers)
 
     def volume(self, path: str) -> Path:
         folder = Path(path)
@@ -123,6 +132,9 @@ class Manager:
             "libraryFound": self.layout.library_found(),
             "device": self.ocr.device,
             "modelsReady": models.models_ready(),
+            # For Pages at once: the default is one page per physical core.
+            "physicalCores": physical_cores(),
+            "logicalCores": os.cpu_count() or 1,
         }
 
     def request_thumbs(self, covers: list[str]) -> None:
@@ -171,9 +183,17 @@ class Manager:
         open_page(html.resolve())
 
     def make_html(self, folder: Path) -> None:
-        """For volumes imported with only a .mokuro. Needs no OCR packages."""
+        """For volumes imported with only a .mokuro. Needs no OCR packages.
+
+        Volumes made by the Fast model get bokuno's viewer (pure Python, in the manager's own
+        environment); others get mokuro's, as before.
+        """
         if not library.mokuro_path(folder).exists():
             raise FileNotFoundError(f"{library.html_path(folder).name} does not exist yet")
+        if library.made_by_bokuno(folder):
+            library.write_bokuno_html(folder)
+            self.channel.event("library.changed")
+            return
         result = subprocess.run(
             [sys.executable, "-m", "mokuro_backend.finish", "--html", str(folder)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",

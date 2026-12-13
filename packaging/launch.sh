@@ -38,11 +38,20 @@ uv_step() {
 mkdir -p "$DATA/envs" && cd "$DATA" || exit 1
 wanted=$(cksum < "$PINS")
 if [ "$(cat "$BASE/.installed" 2>/dev/null)" != "$wanted" ]; then
-    say "Installing Python"
     rm -rf "$NEW" "$DATA"/uv-cache/sdists-* "$DATA"/uv-cache/builds-*  # unfinished builds would be continued
-    uv_step venv --relocatable --managed-python --python 3.11 "$NEW"
-    say "Installing the basic packages"
-    uv_step pip install --python "$NEW/bin/python" --no-deps -r "$PINS"
+    # An update starts from a copy of the current base, so only what changed is downloaded.
+    # The copy is changed and only then replaces the old one, as a fresh install would.
+    if "$BASE/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))' 2>/dev/null &&
+        cp -a "$BASE" "$NEW" 2>/dev/null; then
+        say "Updating the basic packages"
+    else
+        rm -rf "$NEW"
+        say "Installing Python"
+        uv_step venv --relocatable --managed-python --python 3.11 "$NEW"
+        say "Installing the basic packages"
+    fi
+    # sync: exactly the listed packages (no dependency resolution), and removes the ones no longer listed.
+    uv_step pip sync --python "$NEW/bin/python" "$PINS"
     printf '%s' "$wanted" > "$NEW/.installed"
     rm -rf "$BASE"
     mv "$NEW" "$BASE"

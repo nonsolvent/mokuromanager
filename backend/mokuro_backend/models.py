@@ -16,14 +16,14 @@ DETECTOR_DIR = Path(os.environ.get("MOKUROMANAGER_MODELS") or Path.home() / ".ca
 DETECTOR_PATH = DETECTOR_DIR / "comictextdetector.pt"
 
 
-def _repo_dir() -> Path:
+def legacy_repo_dir() -> Path:
     from huggingface_hub.constants import HF_HUB_CACHE
 
     return Path(HF_HUB_CACHE) / ("models--" + MANGA_OCR_REPO.replace("/", "--"))
 
 
 def ocr_model_ready() -> bool:
-    snapshots = _repo_dir() / "snapshots"
+    snapshots = legacy_repo_dir() / "snapshots"
     return snapshots.is_dir() and any(
         (s / "config.json").exists() and (s / "pytorch_model.bin").exists() for s in snapshots.iterdir()
     )
@@ -31,6 +31,23 @@ def ocr_model_ready() -> bool:
 
 def models_ready() -> bool:
     return DETECTOR_PATH.is_file() and ocr_model_ready()
+
+
+# The Fast model (bokuno). Must match bokuno's models.py: test_fast_model.py checks it against the wheel.
+FAST_REPO = "Kellenok/PP-OCRv6_manga"
+FAST_REVISION = "d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a"
+FAST_FILES = ("det/manga_det.onnx", "rec/manga_rec.onnx", "ppocrv6_dict.txt")
+
+
+def fast_repo_dir() -> Path:
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    return Path(HF_HUB_CACHE) / ("models--" + FAST_REPO.replace("/", "--"))
+
+
+def fast_model_ready() -> bool:
+    snapshot = fast_repo_dir() / "snapshots" / FAST_REVISION
+    return all((snapshot / name).is_file() for name in FAST_FILES)
 
 
 def _download_detector(report: Callable[[int], None]) -> None:
@@ -72,7 +89,7 @@ def download_models(on_progress: Callable[[int, int], None]) -> None:
     stop = threading.Event()
 
     def poll_cache_size() -> None:
-        blobs = _repo_dir() / "blobs"
+        blobs = legacy_repo_dir() / "blobs"
         while not stop.wait(0.5):
             size = sum(p.stat().st_size for p in blobs.glob("*") if p.is_file()) if blobs.is_dir() else 0
             on_progress(detector_done[0] + min(size, ocr_total), total)

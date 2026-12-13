@@ -12,13 +12,18 @@ from pathlib import Path
 from typing import Callable
 
 from .colab import Cancelled, Colab, ColabError
-from .library import mokuro_path
-from .models import models_ready
+from .library import finish_bokuno_volume, mokuro_path
+from .models import fast_model_ready, models_ready
+from .processes import kill_tree, new_group
 
 # Frees the worker's memory after this long with nothing to do.
 IDLE_SECONDS = 300
 ACTIVE_STATES = ("queued", "starting", "installing", "uploading", "loading", "running", "rendering")
 TARGETS = ("local", "colab")
+# legacy: mokuro (manga-ocr). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+ENGINES = ("legacy", "fast")
+MACHINES = ("gpu", "cpu")  # Colab machines; the Legacy model only runs on the GPU
+WORKER_MODULES = {"legacy": "mokuro_backend.ocr_worker", "fast": "mokuro_backend.fast_worker"}
 
 
 @dataclass
@@ -26,6 +31,9 @@ class Job:
     path: str
     name: str
     target: str = "local"
+    engine: str = "legacy"
+    machine: str = "gpu"  # Colab only
+    workers: int = 1  # pages the Fast model reads at once; on Colab 0 means one per CPU of the machine
     state: str = "queued"
     done: int = 0
     total: int = 0
@@ -38,27 +46,44 @@ class Job:
 class OcrService:
     def __init__(
         self, log_path: Path, emit: Callable[..., None], on_finished: Callable[[], None], colab: Colab,
-        local_python: Path = Path(sys.executable),
+        local_python: Path = Path(sys.executable), fast_python: Path | None = None,
     ):
         self.log_path = log_path
         self.emit = emit
         self.on_finished = on_finished
         self.colab = colab
-        self.local_python = local_python
+        self.pythons = {"legacy": local_python, "fast": fast_python}
         self.colab_lock = threading.Lock()  # held while using or stopping the Colab machine
         self.on_colab = False
         self.jobs: list[Job] = []
         self.condition = threading.Condition()
         self.worker: subprocess.Popen | None = None
+        self.worker_engine: str | None = None
+        self.worker_workers = 1
         self.device: str | None = None
         self.cancelling: str | None = None
         threading.Thread(target=self._run, daemon=True).start()
 
     # Called from request threads
 
-    def enqueue(self, folder: Path, target: str = "local") -> None:
+    def enqueue(
+        self, folder: Path, target: str = "local", engine: str = "legacy", machine: str = "gpu", workers: int = 1
+    ) -> None:
         if target not in TARGETS:
             raise ValueError(f"Unknown processing option: {target}")
+        if engine not in ENGINES:
+            raise ValueError(f"Unknown model: {engine}")
+        if machine not in MACHINES:
+            raise ValueError(f"Unknown Colab machine: {machine}")
+        if engine == "legacy" or target == "local":
+            machine = "gpu"
+        if engine == "legacy":
+            workers = 1
+        elif target == "colab":
+            if workers not in (0, 1):
+                raise ValueError("On Colab, pages at once is 1, or 0 for one per CPU of the machine")
+        elif workers < 1:
+            raise ValueError("Pages at once must be at least 1")  # no upper limit: the UI warns instead
         path = str(folder)
         if mokuro_path(folder).exists():
             raise ValueError(f"{folder.name} already has a .mokuro file")
@@ -66,7 +91,7 @@ class OcrService:
             if self._active_job(path):
                 raise ValueError(f"{folder.name} is already queued")
             self.jobs = [j for j in self.jobs if j.path != path]
-            job = Job(path=path, name=folder.name, target=target)
+            job = Job(path=path, name=folder.name, target=target, engine=engine, machine=machine, workers=workers)
             self.jobs.append(job)
             self.condition.notify_all()
         self._publish(job)
@@ -83,7 +108,7 @@ class OcrService:
                 if self.on_colab:
                     self.colab.cancel()
                 elif self.worker:
-                    self.worker.kill()
+                    kill_tree(self.worker)
         self._publish(job)
 
     def dismiss(self, path: str) -> None:
@@ -98,16 +123,18 @@ class OcrService:
         with self.condition:
             return [Path(j.path) for j in self.jobs if j.state in ACTIVE_STATES]
 
-    def local_in_use(self) -> bool:
+    def local_in_use(self, engine: str | None = None) -> bool:
         with self.condition:
-            return any(j.target == "local" and j.state in ACTIVE_STATES for j in self.jobs)
+            return any(
+                j.target == "local" and j.state in ACTIVE_STATES and engine in (None, j.engine) for j in self.jobs
+            )
 
-    def stop_idle_worker(self) -> None:
-        """For replacing or removing the packages it has loaded. Only while no local job exists."""
-        if self.worker:
-            self.worker.kill()
+    def stop_idle_worker(self, engine: str | None = None) -> None:
+        """For replacing or removing the packages it has loaded. Only while no local job of that engine exists."""
+        if self.worker and engine in (None, self.worker_engine):
+            kill_tree(self.worker)
             self.worker.wait()
-        self.device = None
+            self.device = None
 
     def colab_in_use(self) -> bool:
         with self.condition:
@@ -116,7 +143,7 @@ class OcrService:
     def shutdown(self) -> None:
         self.colab.shutdown()
         if self.worker:
-            self.worker.kill()
+            kill_tree(self.worker)
 
     # Internals
 
@@ -126,15 +153,18 @@ class OcrService:
     def _publish(self, job: Job) -> None:
         self.emit("job.updated", **asdict(job))
 
-    def _start_worker(self) -> subprocess.Popen:
+    def _start_worker(self, engine: str, workers: int = 1) -> subprocess.Popen:
+        python = self.pythons[engine]
+        if python is None or not Path(python).exists():
+            raise OSError(f"the {'Fast' if engine == 'fast' else 'Legacy'} model isn't installed ({python})")
         env = dict(os.environ)
-        if models_ready():
+        if (fast_model_ready() if engine == "fast" else models_ready()):
             # Skips Hugging Face's network checks when loading.
             env["HF_HUB_OFFLINE"] = "1"
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("ab") as log:
             return subprocess.Popen(
-                [self.local_python, "-m", "mokuro_backend.ocr_worker"],
+                [python, "-m", WORKER_MODULES[engine], *(["--workers", str(workers)] if engine == "fast" else [])],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=log,
@@ -142,11 +172,13 @@ class OcrService:
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
+                # A group of its own, so cancelling also stops the Fast model's page workers (kill_tree).
+                **new_group(),
             )
 
     def _stop_worker(self) -> None:
         if self.worker:
-            self.worker.kill()
+            kill_tree(self.worker)
             self.worker.wait()
             self.worker = None
 
@@ -200,7 +232,9 @@ class OcrService:
         error: Exception | None = None
         try:
             with self.colab_lock:
-                self.colab.process_volume(Path(job.path), on_state, on_upload, on_page)
+                self.colab.process_volume(
+                    Path(job.path), on_state, on_upload, on_page, job.engine, job.machine, job.workers
+                )
         except Cancelled:
             pass
         except Exception as e:
@@ -246,7 +280,20 @@ class OcrService:
             self.emit("colab.problem", text=problem)
 
     def _write_outputs(self, job: Job) -> None:
-        """Takes a moment and needs no torch, so Colab works without local processing."""
+        """Takes a moment and needs no torch or ONNX Runtime, so Colab works without local processing."""
+        if job.engine == "fast":
+            try:
+                finish_bokuno_volume(Path(job.path))
+            except Exception as e:
+                traceback.print_exc()
+                with self.condition:
+                    self.cancelling = None
+                self._finish_crashed(job, f"Could not write the reader files: {type(e).__name__}: {e}")
+                return
+            with self.condition:
+                self.cancelling = None
+            job.state = "done"
+            return
         with self.log_path.open("ab") as log:
             result = subprocess.run(
                 [sys.executable, "-m", "mokuro_backend.finish", job.path],
@@ -261,13 +308,16 @@ class OcrService:
 
     def _process(self, job: Job) -> None:
         try:
+            if self.worker is not None and (self.worker_engine, self.worker_workers) != (job.engine, job.workers):
+                self._stop_worker()  # one worker at a time: both models together may not fit in memory
             if self.worker is None or self.worker.poll() is not None:
-                self.worker = self._start_worker()
+                self.worker = self._start_worker(job.engine, job.workers)
+                self.worker_engine, self.worker_workers = job.engine, job.workers
             self.worker.stdin.write(json.dumps({"path": job.path}) + "\n")
             self.worker.stdin.flush()
             with self.condition:
                 if self.cancelling == job.path:
-                    self.worker.kill()
+                    kill_tree(self.worker)
         except OSError as e:
             self._finish_crashed(job, f"Could not start OCR: {e}")
             return

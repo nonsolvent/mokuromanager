@@ -12,7 +12,16 @@ export interface Volume {
 
 export type Target = "local" | "colab";
 
-export type Part = "local" | "nvidia" | "colab";
+export type Part = "local" | "nvidia" | "colab" | "fast" | "fastNvidia";
+
+// legacy: mokuro (manga-ocr). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+export type Model = "legacy" | "fast";
+
+// The Colab machine for the Fast model. The Legacy model always gets the GPU.
+export type ColabMachine = "gpu" | "cpu";
+
+/** The Setup parts that local processing with a model needs: [CPU part, NVIDIA part]. */
+export const localParts = (model: Model): [Part, Part] => (model === "fast" ? ["fast", "fastNvidia"] : ["local", "nvidia"]);
 
 export interface Setup {
   managed: boolean;
@@ -24,6 +33,9 @@ export interface Job {
   path: string;
   name: string;
   target: Target;
+  engine: Model;
+  machine: ColabMachine;
+  workers: number;
   state: "queued" | "starting" | "installing" | "uploading" | "loading" | "running" | "rendering" | "done" | "failed" | "cancelled";
   done: number;
   total: number;
@@ -54,9 +66,34 @@ export const isActive = (job?: Job) => !!job && ACTIVE.has(job.state);
 const TARGET_KEY = "processing";
 const CONSENT_KEY = "colab-accepted";
 const SETUP_SEEN_KEY = "setup-seen";
+const MODEL_KEY = "model";
+const COLAB_MACHINE_KEY = "colab-machine";
+const FAST_WORKERS_KEY = "fast-workers";
+const FAST_MULTI_KEY = "fast-multi";
+const COLAB_MULTI_KEY = "colab-multi";
 
 class AppState {
   target = $state<Target>(localStorage.getItem(TARGET_KEY) === "colab" ? "colab" : "local");
+  model = $state<Model>(localStorage.getItem(MODEL_KEY) === "fast" ? "fast" : "legacy");
+  colabMachine = $state<ColabMachine>(localStorage.getItem(COLAB_MACHINE_KEY) === "cpu" ? "cpu" : "gpu");
+  // Pages at once for the Fast model. Locally: off = 1, on = the typed number, or by default half the
+  // physical cores, rounded up (owner's choice: most of the gain, and the computer stays responsive;
+  // on a 6-core CPU 3 took 9.6 s and the fastest, 4, 9.0 s). Uncapped: Setup warns about memory and
+  // about going past the CPU's threads.
+  physicalCores = $state(1);
+  logicalCores = $state(1);
+  fastMulti = $state(localStorage.getItem(FAST_MULTI_KEY) === "yes");
+  fastWorkersCustom = $state<number | null>(Math.floor(Number(localStorage.getItem(FAST_WORKERS_KEY))) || null);
+  // On Colab: one page per CPU of the machine (decided there, usually 2), or one at a time.
+  colabMulti = $state(localStorage.getItem(COLAB_MULTI_KEY) === "yes");
+
+  get defaultFastWorkers() {
+    return Math.max(1, Math.ceil(this.physicalCores / 2));
+  }
+
+  get fastWorkers() {
+    return this.fastMulti ? (this.fastWorkersCustom ?? this.defaultFastWorkers) : 1;
+  }
   colab = $state<{ installed: boolean; email: string | null; checking: boolean }>({ installed: true, email: null, checking: false });
   colabDialog = $state(false);
   // The installed app sets itself up. In a project folder all of this stays unused.
@@ -156,6 +193,8 @@ class AppState {
     this.library = info.library;
     this.libraryFound = info.libraryFound;
     this.modelsReady = info.modelsReady;
+    this.physicalCores = info.physicalCores ?? 1;
+    this.logicalCores = info.logicalCores ?? this.physicalCores;
     return info;
   }
 
@@ -201,8 +240,9 @@ class AppState {
   }
 
   async installEverything() {
-    const { nvidia } = this.setup.parts;
-    if (await this.install(nvidia?.gpu && !nvidia.problem ? "nvidia" : "local")) await this.install("colab");
+    const [cpu, gpu] = localParts(this.model);
+    const nvidia = this.setup.parts[gpu];
+    if (await this.install(nvidia?.gpu && !nvidia.problem ? gpu : cpu)) await this.install("colab");
   }
 
   async cancelSetup() {
@@ -212,6 +252,34 @@ class AppState {
   closeSetup() {
     localStorage.setItem(SETUP_SEEN_KEY, "yes");
     this.setupDialog = false;
+  }
+
+  setModel(model: Model) {
+    this.model = model;
+    localStorage.setItem(MODEL_KEY, model);
+  }
+
+  setFastMulti(on: boolean) {
+    this.fastMulti = on;
+    localStorage.setItem(FAST_MULTI_KEY, on ? "yes" : "no");
+  }
+
+  /** null: the default for this CPU. */
+  setFastWorkersCustom(workers: number | null) {
+    workers = workers === null ? null : Math.max(1, Math.floor(workers)) || null;
+    this.fastWorkersCustom = workers;
+    if (workers === null) localStorage.removeItem(FAST_WORKERS_KEY);
+    else localStorage.setItem(FAST_WORKERS_KEY, String(workers));
+  }
+
+  setColabMulti(on: boolean) {
+    this.colabMulti = on;
+    localStorage.setItem(COLAB_MULTI_KEY, on ? "yes" : "no");
+  }
+
+  setColabMachine(machine: ColabMachine) {
+    this.colabMachine = machine;
+    localStorage.setItem(COLAB_MACHINE_KEY, machine);
   }
 
   setTarget(target: Target) {
@@ -389,8 +457,11 @@ class AppState {
     }
   }
 
-  async generate(path: string, target: Target = this.target) {
-    if (this.managed && !this.setup.parts[target]?.installed) {
+  /** machine: the Colab machine for the Fast model; the Legacy model always gets the GPU. */
+  async generate(path: string, target: Target = this.target, engine: Model = this.model, machine: ColabMachine = this.colabMachine) {
+    const part: Part = target === "colab" ? "colab" : localParts(engine)[0];
+    if (this.managed && !this.setup.parts[part]?.installed) {
+      if (engine !== this.model) this.setModel(engine); // so Setup shows what's missing
       this.setupDialog = true;
       return;
     }
@@ -399,9 +470,11 @@ class AppState {
       return;
     }
     try {
-      // Colab downloads its own copy of the models.
-      if (target === "local" && !this.modelsReady) await this.downloadModels();
-      await call("ocr.enqueue", { path, target });
+      // Colab downloads its own copy of the models. The Fast model's install includes its model.
+      if (target === "local" && engine === "legacy" && !this.modelsReady) await this.downloadModels();
+      // Colab: 0 asks for one page per CPU of the machine.
+      const workers = engine !== "fast" ? 1 : target === "local" ? this.fastWorkers : this.colabMulti ? 0 : 1;
+      await call("ocr.enqueue", { path, target, engine, machine: engine === "fast" ? machine : "gpu", workers });
     } catch (e) {
       this.notify("error", (e as Error).message);
     }

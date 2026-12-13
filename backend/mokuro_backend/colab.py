@@ -1,8 +1,12 @@
 """Runs OCR on a free Google Colab GPU through Google's official `colab` CLI.
 
 The CLI needs Python 3.12, so it has its own environment and is only ever run as
-a subprocess. Colab produces the per-page files in mokuro's _ocr cache.
-finish.py then builds the .mokuro and .html from them on this computer.
+a subprocess. Colab produces the per-page files: in mokuro's _ocr cache for the Legacy
+model, in bokuno's _ocr_bokuno for the Fast one. finish.py (Legacy) or bokuno
+(Fast) then builds the .mokuro and .html from them on this computer.
+
+A machine is set up for one kind of job: (engine, machine), where machine is "gpu" (a T4) or
+"cpu". The Legacy model only runs on the GPU. A job of another kind gets a new machine.
 """
 from __future__ import annotations
 
@@ -24,10 +28,14 @@ from typing import Callable
 
 from natsort import natsorted
 
+from . import models
 from .layout import REQUIREMENTS, WINDOWS, env_colab
 from .library import PAGE_EXTS
+# On Windows colab.exe is a launcher: killing only it would leave the real CLI running.
+from .processes import kill_tree, new_group
 
 GPU = "T4"  # the only GPU on the free tier
+MACHINES = ("gpu", "cpu")
 PART_BYTES = 16 * 1024 * 1024
 COLAB_URL = "https://colab.research.google.com/"
 # The machine sends a heartbeat every few seconds, so a longer silence means it's gone.
@@ -35,7 +43,25 @@ SILENCE_SECONDS = 180
 # Heartbeats without any output for this long mean the work itself is stuck.
 STUCK_SECONDS = 900
 COMMAND_SECONDS = 600
-REMOTE_FILES = ("colab_worker.py", "ocr_engine.py", "protocol.py")
+# What each engine needs on the machine besides its packages (the Fast list brings bokuno from GitHub).
+# colab_fast_worker reuses colab_worker's plumbing.
+REMOTE_FILES = {
+    "legacy": ("colab_worker.py", "ocr_engine.py", "protocol.py"),
+    "fast": ("colab_fast_worker.py", "colab_worker.py", "protocol.py"),
+}
+WORKER = {"legacy": "colab_worker.py", "fast": "colab_fast_worker.py"}
+CACHE_DIR = {"legacy": "_ocr", "fast": "_ocr_bokuno"}
+
+
+def requirements_for(engine: str, machine: str) -> str:
+    """The same package versions as local processing with that engine."""
+    if engine == "legacy":
+        return "cuda"
+    return "fast-cuda" if machine == "gpu" else "fast"
+
+
+def describe(machine: str) -> str:
+    return f"{GPU} GPU" if machine == "gpu" else "CPU"
 SIGN_IN_PROMPT = "To authorize colab-cli"
 
 # Waits for a process to end, if one is given, then stops a machine: <pid> <colab> <session>.
@@ -81,7 +107,7 @@ for command in (
 
 RUN_CODE = """
 import os, shutil, subprocess, sys, zipfile
-job, parts = {job!r}, {parts!r}
+job, parts, worker, args = {job!r}, {parts!r}, {worker!r}, {args!r}
 folder = "/content/" + job
 os.makedirs(folder, exist_ok=True)
 try:
@@ -93,7 +119,7 @@ try:
     env["TOKENIZERS_PARALLELISM"] = "false"
     with open("/content/mm_worker.log", "w+") as log:
         worker = subprocess.Popen(
-            ["/content/mm_venv/bin/python", "/content/colab_worker.py", folder],
+            ["/content/mm_venv/bin/python", "/content/" + worker, folder, *args],
             env=env, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8",
         )
         for line in worker.stdout:
@@ -136,23 +162,27 @@ def page_paths(folder: Path) -> list[Path]:
     return list({p.with_suffix(""): p for p in images}.values())
 
 
-def cache_path(folder: Path, page: Path) -> Path:
-    return (folder.parent / "_ocr" / folder.name / page).with_suffix(".json")
+def cache_path(folder: Path, page: Path, engine: str = "legacy") -> Path:
+    return (folder.parent / CACHE_DIR[engine] / folder.name / page).with_suffix(".json")
 
 
-def is_cached(folder: Path, page: Path) -> bool:
+def is_cached(folder: Path, page: Path, engine: str = "legacy") -> bool:
     try:
-        json.loads(cache_path(folder, page).read_text(encoding="utf-8"))
-        return True
+        data = json.loads(cache_path(folder, page, engine).read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return False
+    if engine == "legacy":
+        return True
+    # As bokuno decides when resuming: only pages of the same model version count.
+    stamp = data.get("ocr_engine") if isinstance(data, dict) else None
+    return isinstance(stamp, dict) and stamp.get("id") == "bokuno" and stamp.get("model_revision") == models.FAST_REVISION
 
 
-def save_page(folder: Path, page: Path, text: str) -> None:
+def save_page(folder: Path, page: Path, text: str, engine: str = "legacy") -> None:
     data = json.loads(text)
     if not isinstance(data, dict) or "blocks" not in data:
         raise ColabError("Colab sent back an unreadable page")
-    target = cache_path(folder, page)
+    target = cache_path(folder, page, engine)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".part")
     partial.write_text(text, encoding="utf-8")
@@ -205,6 +235,7 @@ class Colab:
         self.log_path = state_dir / "colab.log"
         self.email: str | None = None
         self.session: str | None = None
+        self.kind: tuple[str, str] | None = None  # (engine, machine) the machine is set up for
         self.ready = False
         self.broken = False
         self.process: subprocess.Popen | None = None
@@ -266,7 +297,7 @@ class Colab:
         with self.login_lock:
             login = self.login = subprocess.Popen(
                 [self.cli, "whoami"], env=self._env(), stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", **new_group(),
             )
         output = ""
         for line in login.stdout:
@@ -287,7 +318,7 @@ class Colab:
         try:
             output, _ = login.communicate(code.strip() + "\n", timeout=120)
         except subprocess.TimeoutExpired:
-            login.kill()
+            kill_tree(login)
             login.wait()
             raise ColabError("Google didn't answer in time. Start again") from None
         if "Could not save the OAuth token" in output:
@@ -304,7 +335,7 @@ class Colab:
         with self.login_lock:
             login, self.login = self.login, None
         if login and login.poll() is None:
-            login.kill()
+            kill_tree(login)
             login.wait()
 
     def disconnect(self) -> None:
@@ -326,7 +357,7 @@ class Colab:
             self.cancelled = True
             # Killing `colab new` could leave a machine running that nobody knows about.
             if self.process and self.interruptible:
-                self.process.kill()
+                kill_tree(self.process)
 
     def _command(
         self,
@@ -344,14 +375,14 @@ class Colab:
                 process = self.process = subprocess.Popen(
                     [self.cli, *args], env=self._env(),
                     stdin=subprocess.PIPE if code else subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", start_new_session=True,
+                    stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", **new_group(),
                 )
             # exec has its own silence limit; everything else is bounded here.
             timed_out = threading.Event()
 
             def give_up() -> None:
                 timed_out.set()
-                process.kill()
+                kill_tree(process)
 
             timer = threading.Timer(COMMAND_SECONDS, give_up) if code is None else None
             if timer:
@@ -374,7 +405,7 @@ class Colab:
             except BaseException:
                 # Only here: a command that worked can still be exiting after its output ends, above all on Windows.
                 if code:
-                    process.kill()
+                    kill_tree(process)
                 raise
             finally:
                 if timer:
@@ -412,7 +443,10 @@ class Colab:
     def _upload(self, local: Path, name: str) -> None:
         self._command("upload", "-s", self.session, str(local), f"content/{name}")
 
-    def _prepare_machine(self, on_state: Callable[[str], None]) -> None:
+    def _prepare_machine(self, on_state: Callable[[str], None], engine: str, machine: str) -> None:
+        if self.ready and self.kind != (engine, machine):
+            self.log(f"This job needs a {describe(machine)} machine with the {engine.title()} model. Replacing the current one")
+            self.release(keep=False)
         if self.ready:
             try:
                 self._command("status", "-s", self.session)
@@ -422,20 +456,21 @@ class Colab:
                 self.log("The previous machine is gone. Starting a new one")
                 self.release(keep=False)
         on_state("starting")
-        self.log(f"Asking Google for a free {GPU} machine")
+        self.log(f"Asking Google for a free {describe(machine)} machine")
         self.session = f"mokuro-{uuid.uuid4().hex[:8]}"
-        self._command("new", "-s", self.session, "--gpu", GPU, interruptible=False)
+        accelerator = ["--gpu", GPU] if machine == "gpu" else []  # no flag: a CPU machine
+        self._command("new", "-s", self.session, *accelerator, interruptible=False)
         # Stops the machine even if this process is killed or crashes.
         self._stop_detached(self.session, os.getpid())
         self.emit("colab.machine", on=True)
         on_state("installing")
-        self.log("Machine started. Installing mokuro")
-        # The same package versions as local processing.
-        self._upload(REQUIREMENTS / "cuda.txt", "mm_requirements.txt")
-        for name in REMOTE_FILES:
+        self.log("Machine started. " + ("Installing mokuro" if engine == "legacy" else "Installing the Fast model"))
+        self._upload(REQUIREMENTS / f"{requirements_for(engine, machine)}.txt", "mm_requirements.txt")
+        for name in REMOTE_FILES[engine]:
             self._upload(Path(__file__).with_name(name), name)
         self._command("exec", "-s", self.session, "--timeout", str(SILENCE_SECONDS), code=SETUP_CODE)
         self.log("Installation finished")
+        self.kind = (engine, machine)
         self.ready = True
 
     def process_volume(
@@ -444,24 +479,32 @@ class Colab:
         on_state: Callable[[str], None],
         on_upload: Callable[[int, int], None],
         on_page: Callable[[int, int], None],
+        engine: str = "legacy",
+        machine: str = "gpu",
+        workers: int = 1,
     ) -> None:
-        """Fill in the volume's missing _ocr pages."""
+        """Fill in the volume's missing cached pages, with the Legacy or the Fast model.
+        workers (Fast only): 1, or 0 for one page at a time per CPU of the machine (decided there)."""
+        if engine == "legacy":
+            machine = "gpu"  # mokuro on a 2-core Colab CPU would be slower than almost any computer
+        if machine not in MACHINES:
+            raise ValueError(f"Unknown Colab machine: {machine}")
         try:
-            self._process_volume(folder, on_state, on_upload, on_page)
+            self._process_volume(folder, on_state, on_upload, on_page, engine, machine, workers)
         except PageError:
             raise
         except BaseException:
             self.broken = True
             raise
 
-    def _process_volume(self, folder, on_state, on_upload, on_page) -> None:
+    def _process_volume(self, folder, on_state, on_upload, on_page, engine, machine, workers=1) -> None:
         pages = page_paths(folder)
-        missing = [p for p in pages if not is_cached(folder, p)]
+        missing = [p for p in pages if not is_cached(folder, p, engine)]
         done = len(pages) - len(missing)
         on_page(done, len(pages))
         if not missing:
             return
-        self._prepare_machine(on_state)
+        self._prepare_machine(on_state, engine, machine)
 
         # Numbered names keep titles and folder names off the remote machine.
         waiting = {f"{i:06d}": page for i, page in enumerate(missing)}
@@ -499,7 +542,7 @@ class Colab:
                 page = waiting.get(data["page"])
                 if page is None:
                     raise ColabError("Colab sent back a page that wasn't asked for")
-                save_page(folder, page, data["text"])
+                save_page(folder, page, data["text"], engine)
                 del waiting[data["page"]]
                 done += 1
                 self.log(f"Finished page {done} of {len(pages)}")
@@ -511,7 +554,12 @@ class Colab:
 
         self._command(
             "exec", "-s", self.session, "--timeout", str(SILENCE_SECONDS),
-            code=RUN_CODE.format(job=job, parts=names), on_event=on_event,
+            # The Fast worker is told the device: on a GPU machine it fails rather than quietly use the CPU.
+            code=RUN_CODE.format(
+                job=job, parts=names, worker=WORKER[engine],
+                args=[] if engine == "legacy" else ["cuda" if machine == "gpu" else "cpu", str(workers)],
+            ),
+            on_event=on_event,
         )
         if waiting:
             raise ColabError("Colab stopped before every page was finished")
@@ -524,6 +572,7 @@ class Colab:
             return None
         session, self.session = self.session, None
         self.ready = self.broken = False
+        self.kind = None
         self.log("Shutting down the Colab machine")
         self.emit("colab.machine", on=False)
         try:
@@ -570,7 +619,7 @@ class Colab:
             self._stop_detached(session, pid)
         with self.login_lock:
             if self.login:
-                self.login.kill()
+                kill_tree(self.login)
 
     def clean_up_after_crash(self) -> None:
         """Stop machines and delete uploads left by an app that didn't exit normally."""

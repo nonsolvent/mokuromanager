@@ -30,18 +30,23 @@ class Layout:
     managed: bool = False  # the app installs its own packages
     config: Path | None = None
     uv: Path | None = None
+    fast_python: Path | None = None  # the Fast model's environment
 
     @classmethod
     def project(cls, root: Path) -> Layout:
         data = root / ".mokuromanager"
         library = root / "manga"
         library.mkdir(exist_ok=True)
-        return cls(data, root, Path(sys.executable), env_colab(data / "colab-venv"), library)
+        return cls(
+            data, root, Path(sys.executable), env_colab(data / "colab-venv"), library,
+            fast_python=env_python(data / "fast-venv"),
+        )
 
     @classmethod
     def installed(cls, data: Path, config: Path, default_library: Path, uv: Path) -> Layout:
         layout = cls(
-            data, data, env_python(data / "envs/local"), env_colab(data / "envs/colab"), None, True, config, uv
+            data, data, env_python(data / "envs/local"), env_colab(data / "envs/colab"), None, True, config, uv,
+            env_python(data / "envs/fast"),
         )
         try:
             layout.library = Path(json.loads(config.read_text(encoding="utf-8"))["library"])

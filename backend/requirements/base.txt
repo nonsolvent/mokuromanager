@@ -27,3 +27,5 @@ typer-slim==0.21.1
 typing-extensions==4.15.0
 urllib3==2.6.3
 yattag==1.16.1
+# The manager writes bokuno's viewer and finishes Fast volumes after Colab (pure Python, no OCR packages).
+bokuno @ https://github.com/nonsolvent/bokuno/archive/d98cfba357f2d710e87c7ec3264b980bd8b0b8dc.tar.gz

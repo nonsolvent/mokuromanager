@@ -2,7 +2,7 @@
   <img src="src/assets/logo.svg" alt="漫管" width="128">
 </p>
 
-<h1 align="center">mokuro manager <sub>(mankan)</sub></h1>
+<h1 align="center">mokuro manager (mankan)</h1>
 
 <p align="center">
   A desktop app for raw manga: import it, add a Japanese text layer with OCR,<br>

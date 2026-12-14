@@ -1,7 +1,7 @@
 """OCR worker process: loads torch and the models, then runs one volume at a time.
 
 Commands arrive as JSON lines on stdin and events leave on the protocol channel.
-Cancelling is done by killing this process and the helper processes our mokuro fork starts
+Cancelling is done by killing this process and the helper processes the mokuro fork starts
 (processes.kill_tree). That is safe because finished pages are already saved in the fork's
 _ocr_cpt cache, and a half-written page is simply redone.
 """

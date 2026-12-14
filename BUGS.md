@@ -15,3 +15,12 @@
 
 ## Dragging a selection downwards scrolls past the last volume
 - **Where:** the drag rectangle's edge scrolling in `App.svelte`. The view goes below the last volume while dragging and jumps back when the mouse is released.
+
+## Number volumes: a square outline around the chosen round button
+- **Where:** `NumberDialog.svelte`, the naming choices ("<Title> - Volume N", "Volume N", Before/After). The selected option's round button has a square focus outline drawn over it.
+
+## Number volumes: the first-number field's right edge
+- **Where:** `NumberDialog.svelte`, the "First number" field (`.start`). Its up/down arrows sit against the right edge, and the field's rounded border there looks doubled and squeezed. Possibly the same cause as the cropped field above.
+
+## Setup in a small window: buttons cut off at the right edge
+- **Where:** `SetupDialog.svelte`. The buttons on the right (Remove, Enable, Change, Done) run past the dialog's right edge, so their right side is cut off. Likely the same cause as the slider covering the text.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro (our fork, see "Legacy engine"). Personal use, not distributed.
+Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro (mokuro fork, see "Legacy engine"). Personal use, not distributed.
 
 ## Map
 - `src/`: UI. State in `lib/store.svelte.ts`, bridge in `lib/backend.ts`, dev-only fake backend in `lib/mock.ts`.
@@ -29,7 +29,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro (ou
 
 ## Invariants
 - The manager must never import torch or `mokuro`. `test_manager_stays_free_of_torch` enforces this. (`finish.py` runs the fork's file code without torch, in its own process.)
-- Do not edit site-packages. Change mokuro in our fork (`~/projects/mokuro-fork`), never in the app's copy.
+- Do not edit site-packages. Change mokuro in the mokuro fork (`~/projects/mokuro-fork`), never in the app's copy.
 - The Legacy engine reads with manga-ocr-base-CPT-flex (owner's choice, replacing manga-ocr-base): no quantized or converted copies of its models, and no fp16 on the CPU. Other engines may use ONNX.
 - Keep both outputs: `<vol>.mokuro` and `<vol>.html` (`as_one_file=True`), both written beside the volume folder. `Read` opens the html.
 - `manga/` layout must match the original app. Any change to `file_import.py` rules needs owner approval.
@@ -80,7 +80,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro (ou
 - Tested on GitHub's virtual M1 with the walkthrough: imports (also compressed RAR and dragging from Finder), Read in Safari, export, setup, cancel and retry, local OCR, quitting and resuming, the Colab tool's setup and Google's sign-in page, and the other Colab screens with a fake CLI. OCR output is identical to Linux on CPU and GPU. Untested: the first-launch warning, a real Colab sign-in and machine, the Mokuro Reader import (`TODO.md`), a real Mac's GPU.
 
 ## Fast model (`Model: Legacy | Fast` in Setup)
-- Legacy = our mokuro fork with CPT-flex (see below). Fast = bokuno: PP-OCRv6_manga (Kellenok, pinned commit, ~23 MB) on ONNX Runtime, no torch. Own text, not mokuro's; much faster on a CPU (sample pages ~0.5 s against ~5.4 s).
+- Legacy = the mokuro fork with CPT-flex (see below). Fast = bokuno: PP-OCRv6_manga (Kellenok, pinned commit, ~23 MB) on ONNX Runtime, no torch. Own text, not mokuro's; much faster on a CPU (sample pages ~0.5 s against ~5.4 s).
 - bokuno is the owner's own package (MIT): github.com/nonsolvent/bokuno, not on PyPI. `base.txt`, `fast.txt` and `fast-cuda.txt` pin it to one commit as `bokuno @ https://github.com/nonsolvent/bokuno/archive/<commit>.tar.gz` (no git needed on the user's computer; uv builds it). To update: change the commit in all three, reinstall it in `mokurovenv` and the fast-venv. Windows and macOS builds need `--no-binary bokuno` for that (in their build scripts). `test_every_list_pins_the_same_bokuno_commit` and `test_the_apps_fast_model_pins_match_bokuno` (`models.FAST_REPO/FAST_REVISION`) check it.
 - Choice in localStorage (`model`, default legacy), sent as `engine` with each job. Both models can be installed together; each is its own env: `local` (Legacy) and `fast` (parts `fast` / `fastNvidia`, variants `fast-cpu` / `fast-cuda`, lists `fast.txt` / `fast-cuda.txt` from `uv pip compile --universal --python-version 3.11`). The env check downloads the model, so an installed `fast` env has it.
 - NVIDIA for Fast: `onnxruntime-gpu` with CUDA 13 and cuDNN 9 from pip (~1.5 GB download), driver 580+, Turing or newer. Untested (no GPU here). Removing a model deletes only its own model files (both live in the same HF cache).
@@ -154,7 +154,7 @@ Wide: title, switch beside it, buttons at the right edge. Narrower: the switch d
 ## Theme
 `lib/theme.svelte.ts`: System / Light / Dark / Custom in the Display menu (brush button, `DisplayMenu.svelte`), choice kept in localStorage. System follows the OS. The window theme is only set for an explicit choice. Custom: background, text and highlight from the app's own picker (`ColorPicker.svelte`: CSS-gradient square and hue bar, no packages; the OS picker of `<input type=color>` differed per system, opened slowly as a separate window and ignored the app's theme) or a hex field. While dragging, colours apply at most once per frame and are saved on release; the other shades are mixed in CSS (`color-mix`), and the built-in theme of the same brightness (WCAG luminance of the background) supplies the rest (Ready green, error red, shadows) and the window theme. Logo is `src/assets/logo.svg`: a flat book (spine and cover, no label) on the left, 漫 over 管 (漫画管理, owner's choice) on the right (outlines, Zen Kaku Gothic New 500, normal proportions); outer edges form an exact square. `src-tauri/icons/icon.png` and `icon.ico` (Windows) are rendered from it.
 
-## Legacy engine (our mokuro fork)
+## Legacy engine (the mokuro fork)
 - Fork of GolyBidoof's mokuro rewrite (github.com/GolyBidoof/mokuro, 0.4.0, GPLv3): same detector, line crops and output as mokuro, with a parallel page pipeline, lazy mask refinement and CPU shards. Local clone: `~/projects/mokuro-fork`, branch `master`, pushed to github.com/nonsolvent/mokuro (remote `mine`; `origin` is GolyBidoof's). Its git identity is nonsolvent, set in that clone.
 - Recognizer: `muscgab/manga-ocr-base-CPT-flex` (manga-ocr-base retrained: same network, 6,817-character vocabulary, aspect-kept input, greedy decoding; weights CC BY-NC-SA 4.0), run with the author's `manga-ocr-cpt` code (Apache-2.0). Fork files: `mokuro/recognizer.py`, `mokuro/stamp.py`. GolyBidoof's beam search is removed. manga-ocr's own clean-up (`post_process`) is applied so the text looks like the rest of a mokuro library.
 - Best `.mokuro` and `.html` show the same text, as for Fast (owner's rule). The fork caps big text in the `.mokuro` at 40 px (`mokuro/size_cap.py`: `font_size`, with `font_size_raw` kept, and each quad's thickness about its centre line, tilt kept; the page cache keeps what was detected). Its `.html` is bokuno's viewer (template copied into `mokuro/legacy/overlay_generator.py`, owner's choice: Best and Fast look and work the same; `test_viewers.py` checks the copies match, so change bokuno's first) and lays lines out like Mokuro Reader (`mokuro/legacy/line_layout.py`, after bokuno's rules): each line on its quad, sized from the character step, one size per balloon; tilted lines stay tilted, as the reader draws them (only Fast writes them upright). mokuro's old page flowed a balloon at one size clamped to 12–32 and ignored `lines_coords`. `backend/tests/reader_parity/run.sh best` (real OCR on the CPU; `FORK_SRC` for a checkout) checks it in the real reader: same sizes and tilt, within 2 px.

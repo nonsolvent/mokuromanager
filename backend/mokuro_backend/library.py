@@ -258,7 +258,7 @@ def finish_bokuno_volume(folder: Path) -> None:
 def ocr_made_by(folder: Path) -> dict | None:
     """What made the volume's text, from its .mokuro: {"model", "detail"}. None without a .mokuro.
 
-    Our mokuro fork and bokuno stamp the .mokuro with ocr_engine; older mokuro versions don't.
+    The mokuro fork and bokuno stamp the .mokuro with ocr_engine; older mokuro versions don't.
     """
     try:
         with mokuro_path(folder).open(encoding="utf-8") as f:

@@ -11,7 +11,7 @@ import { importVolume } from './helpers/import-volume';
  *
  * BOKUNO_VOLUME: the volume folder; <folder>.mokuro, <folder>.html and <folder>.cbz beside it.
  * BOKUNO_OUT: where the measurements and screenshots go.
- * HTML_KIND=mokuro: the volume is Best's (our mokuro fork, which writes bokuno's viewer too). Best keeps
+ * HTML_KIND=mokuro: the volume is Best's (the mokuro fork, which writes bokuno's viewer too). Best keeps
  * tilted lines tilted: there a line must be tilted in both or in neither.
  */
 const VOLUME = process.env.BOKUNO_VOLUME!;
@@ -93,7 +93,7 @@ test('a bokuno volume looks the same in the reader and in its html', async ({ pa
   const ours: Line[][] = [];
   await page.goto(pathToFileURL(join(dirname(VOLUME), `${name}.html`)).href);
   await page.evaluate(() => document.fonts.ready);
-  // Both models' pages are bokuno's viewer (our fork writes it for Best too).
+  // Both models' pages are bokuno's viewer (the mokuro fork writes it for Best too).
   await page.keyboard.press('t');
   for (let i = 0; i < pageCount; i++) {
     await page.waitForTimeout(300);

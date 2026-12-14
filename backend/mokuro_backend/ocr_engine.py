@@ -1,4 +1,4 @@
-"""The Legacy engine: our mokuro fork (GolyBidoof's faster rewrite, reading with manga-ocr-base-CPT-flex).
+"""The Legacy engine: the mokuro fork (GolyBidoof's faster rewrite, reading with manga-ocr-base-CPT-flex).
 
 Detection, cropping, batching, the page pipeline and the output format are the fork's own. This only adds what the
 app needs around it: a status and a per-page progress callback. Pages are cached in `_ocr_cpt/` and stamped with the

@@ -1,8 +1,18 @@
-# mokuro manager (mankan)
+<p align="center">
+  <img src="src/assets/logo.svg" alt="漫管" width="128">
+</p>
 
-A desktop app for raw manga: import it, add a Japanese text layer with OCR, and read it in your browser or in [Mokuro Reader](https://reader.mokuro.app).
+<h1 align="center">mokuro manager <sub>(mankan)</sub></h1>
 
-Download it from releases: an AppImage for Linux, an installer for Windows, or a `.dmg` for Apple Silicon Macs.
+<p align="center">
+  A desktop app for raw manga: import it, add a Japanese text layer with OCR,<br>
+  and read it in your browser or in <a href="https://reader.mokuro.app">Mokuro Reader</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/nonsolvent/mokuromanager/releases/latest"><b>Download</b></a>
+  &nbsp;·&nbsp; Linux (AppImage) &nbsp;·&nbsp; Windows &nbsp;·&nbsp; macOS (Apple Silicon)
+</p>
 
 ![Empty library, ready to import](photos/photo1.png)
 
@@ -10,13 +20,15 @@ Download it from releases: an AppImage for Linux, an installer for Windows, or a
 
 Point it at raw manga and it turns each volume into a book you can read with selectable text.
 
-- **Import**: drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers. Volumes that already have OCR can be imported too, as a `.zip` with the images and the `.mokuro` file, and read without setting up OCR.
+- **Import**: drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers, with a progress bar for large imports. Volumes that already have OCR can be imported too, as a `.zip` with the images and the `.mokuro` file, and read without setting up OCR.
 - **OCR**: generate it for one volume, a selection, or every volume without it (Generate all). Jobs queue, can be cancelled, and continue where they stopped. New imports can be processed automatically.
 - **Read**: opens the volume in your browser: the original pages with selectable Japanese text over them. Works on a phone too (pinch to zoom).
 - **Open in Mokuro Reader**: sends one volume, or several of any titles at once, to [reader.mokuro.app](https://reader.mokuro.app), which keeps its own library and reading progress. Confirm the import there, and allow access to this device if the browser asks. The volumes go directly from the app to your browser, so keep the app open until the import finishes.
-- **Organize**: select volumes as in a file explorer (Ctrl/Shift+click, drag a rectangle). Rename volumes, give the selected volumes a title (an existing one joins that series), number a title's volumes, export a ZIP (several selected volumes go in one ZIP that another mokuro manager imports with the same titles), remove OCR, or remove a volume from the library.
+- **Organize**: select volumes as in a file explorer (Ctrl/Shift+click, drag a rectangle). Rename volumes, give the selected volumes a title (an existing one joins that series), number a title's volumes, export a ZIP (several selected volumes go in one ZIP that another mokuro manager imports with the same titles), remove OCR, or remove a volume from the library. Large libraries open at once: the shelf from last time shows while the app checks the folder.
 
-![A volume in the library and its actions](photos/photo2.png)
+![Two volumes selected and their actions](photos/photo2.png)
+
+![OCR jobs in the Activity panel](photos/activity.png)
 
 ## Two OCR models
 
@@ -24,7 +36,7 @@ Pick one in Setup. Both can be installed; each volume remembers which one made i
 
 | | Best | Fast |
 |---|---|---|
-| What | [Our mokuro fork](https://github.com/nonsolvent/mokuro) with manga-ocr-base-CPT-flex, a retrained manga-ocr | [bokuno](https://github.com/nonsolvent/bokuno) with PP-OCRv6_manga on ONNX Runtime |
+| What | [Mokuro fork](https://github.com/nonsolvent/mokuro) with manga-ocr-base-CPT-flex, a retrained manga-ocr | [bokuno](https://github.com/nonsolvent/bokuno) with PP-OCRv6_manga on ONNX Runtime |
 | Speed on a CPU | about 5 s a page | about 0.5 s a page, several pages at once if you like |
 | Size | about 2 GB | about 350 MB |
 | Accuracy | best | slightly lower |
@@ -35,7 +47,7 @@ Both write the same files: a `.mokuro` beside the volume, for Mokuro Reader and 
 
 OCR runs on your own CPU or NVIDIA GPU (Linux and Windows), offline after setup, or on a free Google Colab machine when you don't have the hardware: a T4 GPU, or for Fast also a CPU machine. The Colab machine stays on until you close the app, so the next volumes start right away. Setup is also where you pick the library folder.
 
-![Setup: processing mode and library folder](photos/3.png)
+![Setup: model, processing and library folder](photos/3.png)
 
 ## Requirements for the AppImage
 
@@ -87,7 +99,7 @@ Tauri window (Svelte, src/)
 Manager (backend/mokuro_backend/manager.py): imports, library, thumbnails, export, job queue, Colab. No torch.
    ⇅ JSON lines
 OCR worker, one at a time, started on the first job and stopped after 5 idle minutes:
-   Best: ocr_worker.py, our mokuro fork (torch)
+   Best: ocr_worker.py, mokuro fork (torch)
    Fast: fast_worker.py, bokuno (ONNX Runtime)
 ```
 
@@ -112,4 +124,4 @@ Run from this folder, the app keeps its library in `manga/` here and its logs, t
 
 ## Licenses
 
-The app is for personal use. Best uses [our mokuro fork](https://github.com/nonsolvent/mokuro) (GPLv3, based on [GolyBidoof's rewrite](https://github.com/GolyBidoof/mokuro) of [kha-white's mokuro](https://github.com/kha-white/mokuro)) and the [manga-ocr-base-CPT-flex](https://huggingface.co/muscgab/manga-ocr-base-CPT-flex) weights (CC BY-NC-SA 4.0). Fast uses [bokuno](https://github.com/nonsolvent/bokuno) (MIT) and Kellenok's PP-OCRv6_manga model.
+The app is for personal use. Best uses a [mokuro fork](https://github.com/nonsolvent/mokuro) (GPLv3, based on [GolyBidoof's rewrite](https://github.com/GolyBidoof/mokuro) of [kha-white's mokuro](https://github.com/kha-white/mokuro)) and the [manga-ocr-base-CPT-flex](https://huggingface.co/muscgab/manga-ocr-base-CPT-flex) weights (CC BY-NC-SA 4.0). Fast uses [bokuno](https://github.com/nonsolvent/bokuno) (MIT) and Kellenok's PP-OCRv6_manga model.

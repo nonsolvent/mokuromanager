@@ -1,4 +1,4 @@
-"""Both models' .html are one viewer: bokuno's template, copied into our mokuro fork."""
+"""Both models' .html are one viewer: bokuno's template, copied into the mokuro fork."""
 
 
 def test_best_and_fast_pages_use_the_same_viewer():

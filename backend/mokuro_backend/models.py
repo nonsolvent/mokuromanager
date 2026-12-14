@@ -1,6 +1,6 @@
 """Check for and download the OCR models without importing torch.
 
-Files go where our mokuro fork looks for them: the detector in its cache folder, the
+Files go where the mokuro fork looks for them: the detector in its cache folder, the
 recognizer (manga-ocr-base-CPT-flex, pinned) in the Hugging Face cache.
 """
 from __future__ import annotations

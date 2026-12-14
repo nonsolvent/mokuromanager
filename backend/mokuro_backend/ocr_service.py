@@ -21,7 +21,7 @@ from .processes import kill_tree, new_group
 IDLE_SECONDS = 300
 ACTIVE_STATES = ("queued", "starting", "installing", "uploading", "loading", "running", "rendering")
 TARGETS = ("local", "colab")
-# legacy: our mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+# legacy: the mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
 ENGINES = ("legacy", "fast")
 MACHINES = ("gpu", "cpu")  # Colab machines; the Legacy model only runs on the GPU
 WORKER_MODULES = {"legacy": "mokuro_backend.ocr_worker", "fast": "mokuro_backend.fast_worker"}

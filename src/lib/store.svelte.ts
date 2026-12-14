@@ -18,7 +18,7 @@ export type Target = "local" | "colab";
 
 export type Part = "local" | "nvidia" | "colab" | "fast" | "fastNvidia";
 
-// legacy: our mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
+// legacy: the mokuro fork (manga-ocr-base-CPT-flex). fast: bokuno (PP-OCRv6_manga on ONNX Runtime).
 export type Model = "legacy" | "fast";
 
 // The Colab machine for the Fast model. The Legacy model always gets the GPU.

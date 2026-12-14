@@ -1,4 +1,4 @@
-"""Writes expected.json with our mokuro fork's own pipeline (CPT-flex) on the CPU. Run with mokurovenv."""
+"""Writes expected.json with the mokuro fork's own pipeline (CPT-flex) on the CPU. Run with mokurovenv."""
 import json
 import shutil
 import tempfile

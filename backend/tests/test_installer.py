@@ -28,7 +28,7 @@ esac
 
 def pins(name):
     lines = (REQUIREMENTS / f"{name}.txt").read_text().splitlines()
-    # bokuno, our mokuro fork and manga-ocr-cpt come from GitHub (URLs, not versions): checked below and in test_manager.
+    # bokuno, the mokuro fork and manga-ocr-cpt come from GitHub (URLs, not versions): checked below and in test_manager.
     return dict(line.split("==") for line in lines if not line.startswith("#") and " @ " not in line)
 
 

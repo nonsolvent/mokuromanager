@@ -6,7 +6,7 @@
 #
 # fast (default): bokuno's .mokuro and viewer; no line may be tilted. bokuno comes from the
 #   fast-venv, or from a source checkout with BOKUNO_SRC.
-# best: our mokuro fork's .mokuro and viewer; a line is tilted in both or in neither. The fork comes
+# best: the mokuro fork's .mokuro and viewer; a line is tilted in both or in neither. The fork comes
 #   from mokurovenv, or from a source checkout with FORK_SRC. Runs the real OCR on the CPU (~1 min).
 #
 # Needs a checkout of github.com/Gnathonic/mokuro-reader with `npm ci` done (default

@@ -1,4 +1,4 @@
-"""Runs on the Colab machine, next to a copy of protocol.py. Our mokuro fork comes with the packages.
+"""Runs on the Colab machine, next to a copy of protocol.py. The mokuro fork comes with the packages.
 
 Reads every image in a folder and sends each finished page back as a JSON line,
 so the app can save it straight away. It is never imported by the app itself.

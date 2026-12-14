@@ -1,4 +1,4 @@
-"""Runs the sample pages through the installed app's backend and compares with our mokuro fork's own output.
+"""Runs the sample pages through the installed app's backend and compares with the mokuro fork's own output.
 
 Usage: run_installed.py <uv> <work folder>. Needs the packages in base.txt. Installs the rest, about 2 GB.
 expected.json comes from make_expected.py on Linux. Not collected by pytest.

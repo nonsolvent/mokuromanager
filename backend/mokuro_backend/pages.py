@@ -140,7 +140,7 @@ def _remove(path: Path) -> None:
 
 
 def point_mokuro(get) -> None:
-    """Our fork keeps each volume's pages in Volume.path_ocr_cache; get(volume folder) says where."""
+    """The mokuro fork keeps each volume's pages in Volume.path_ocr_cache; get(volume folder) says where."""
     from mokuro.volume import Volume
 
     Volume.path_ocr_cache = property(lambda volume: Path(get(volume.path_in)))

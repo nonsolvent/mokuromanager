@@ -14,4 +14,4 @@
 - [x] **Review the rest of `walkthrough.py` for label-based clicks.** Solved: every step passed in the full run on `62e95da`. The 0.4.0 dialog change (title/buttons pinned, only the middle scrolls) and `touched` may have made other `app.click`/`find` targets stale; compare them with the current components before the next full run.
 
 ## App
-- [ ] **Legacy engine = our mokuro fork with CPT-flex: finish the switch.** Done locally (see AGENTS.md, "Legacy engine"). Fork pushed (github.com/nonsolvent/mokuro, `master`). Owner tested it locally and on Colab (T4): works. Left: the Mac OCR job and the Windows VM.
+- [ ] **Legacy engine = the mokuro fork with CPT-flex: finish the switch.** Done locally (see AGENTS.md, "Legacy engine"). Fork pushed (github.com/nonsolvent/mokuro, `master`). Owner tested it locally and on Colab (T4): works. Left: the Mac OCR job and the Windows VM.

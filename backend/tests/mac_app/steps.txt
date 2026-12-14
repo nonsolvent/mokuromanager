@@ -1,6 +1,1 @@
 # Titles of the walkthrough's steps to run, one per line. Steps they need are added. Nothing here means all.
-Process the dropped folder
-Import a ZIP, a RAR and a folder together
-Import a ZIP that already has OCR
-Exclude
-Set up Colab

@@ -603,7 +603,7 @@ class AppState {
     }
   }
 
-  /** Existing title names, for the Rename / move dialog. */
+  /** Existing title names, for the Rename and Rename title dialogs. */
   get titles(): string[] {
     return [...new Set(this.volumes.map((v) => v.title).filter((t): t is string => !!t))].sort((a, b) => a.localeCompare(b));
   }

@@ -1,8 +1,8 @@
 # mokuro manager (mankan)
 
-A desktop front end for [mokuro](https://github.com/kha-white/mokuro): import raw manga, generate OCR, and read it wherever you want.
+A desktop app for raw manga: import it, add a Japanese text layer with OCR, and read it in your browser or in [Mokuro Reader](https://reader.mokuro.app).
 
-Run from source, or download it from releases: an AppImage for Linux, an installer for Windows, or a `.dmg` for Apple Silicon Macs.
+Download it from releases: an AppImage for Linux, an installer for Windows, or a `.dmg` for Apple Silicon Macs.
 
 ![Empty library, ready to import](photos/photo1.png)
 
@@ -10,24 +10,32 @@ Run from source, or download it from releases: an AppImage for Linux, an install
 
 Point it at raw manga and it turns each volume into a book you can read with selectable text.
 
-- **Import** — drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers and thumbnails, in the same layout mokuro expects. Volumes that already have OCR can be imported too, as a `.zip` with the images and the `.mokuro` file, and read without setting up OCR.
-- **OCR** — generate OCR for one volume or queue several. Jobs can be cancelled and resumed, and finished volumes are marked ready to read.
-- **Read** — opens the generated HTML in your browser: the original pages with a selectable Japanese text layer.
-- **Open in Mokuro Reader** — sends the volume to [reader.mokuro.app](https://reader.mokuro.app), which keeps its own library and reading progress. Confirm the import there, and allow access to this device if the browser asks. The volume goes directly from the app to your browser, so keep the app open until the import finishes.
-- **Manage** — export a volume as ZIP, inspect it, or remove it from the library.
+- **Import**: drop in images, folders, `.zip` or `.rar`. Volumes are filed into a `manga/` library with covers. Volumes that already have OCR can be imported too, as a `.zip` with the images and the `.mokuro` file, and read without setting up OCR.
+- **OCR**: generate it for one volume, a selection, or every volume without it (Generate all). Jobs queue, can be cancelled, and continue where they stopped. New imports can be processed automatically.
+- **Read**: opens the volume in your browser: the original pages with selectable Japanese text over them. Works on a phone too (pinch to zoom).
+- **Open in Mokuro Reader**: sends one volume, or several of any titles at once, to [reader.mokuro.app](https://reader.mokuro.app), which keeps its own library and reading progress. Confirm the import there, and allow access to this device if the browser asks. The volumes go directly from the app to your browser, so keep the app open until the import finishes.
+- **Organize**: select volumes as in a file explorer (Ctrl/Shift+click, drag a rectangle). Rename volumes, give the selected volumes a title (an existing one joins that series), number a title's volumes, export a ZIP, remove OCR, or remove a volume from the library.
 
 ![A volume in the library and its actions](photos/photo2.png)
 
+## Two OCR models
+
+Pick one in Setup. Both can be installed; each volume remembers which one made its text.
+
+| | Best | Fast |
+|---|---|---|
+| What | [Our mokuro fork](https://github.com/nonsolvent/mokuro) with manga-ocr-base-CPT-flex, a retrained manga-ocr | [bokuno](https://github.com/nonsolvent/bokuno) with PP-OCRv6_manga on ONNX Runtime |
+| Speed on a CPU | about 5 s a page | about 0.5 s a page, several pages at once if you like |
+| Size | about 2 GB | about 350 MB |
+| Accuracy | best | slightly lower |
+
+Both write the same files: a `.mokuro` beside the volume, for Mokuro Reader and other mokuro tools, and an `.html` page to read it in a browser. The page and Mokuro Reader show the text the same way: same lines, same sizes. Very large text (sound effects) is capped so it doesn't cover the page, and where boxes overlap the smaller letters (dialogue) stay on top.
 
 ## Local or Google Colab
 
-OCR runs on your own CPU or NVIDIA GPU (Linux and Windows), offline after setup, or on a free Google Colab T4 when you don't have the hardware. Setup is also where you pick the library folder.
+OCR runs on your own CPU or NVIDIA GPU (Linux and Windows), offline after setup, or on a free Google Colab machine when you don't have the hardware: a T4 GPU, or for Fast also a CPU machine. The Colab machine stays on until you close the app, so the next volumes start right away. Setup is also where you pick the library folder.
 
 ![Setup: processing mode and library folder](photos/3.png)
-
-## Why use it
-
-mokuro is powerful but command-line only. This keeps the same output and adds a normal desktop workflow: drag and drop, a queue you can follow, and no Python or terminal setup — on your machine or on free Colab hardware.
 
 ## Requirements for the AppImage
 
@@ -43,7 +51,7 @@ mokuro is powerful but command-line only. This keeps the same output and adds a 
 
 - Internet for the first launch and for setup
 - Optional: `unrar`, `unar` or 7zip to import `.rar` files
-- Optional: an NVIDIA driver, version 525 or newer, for NVIDIA support
+- Optional, for an NVIDIA GPU: driver 525 or newer for Best, 580 or newer (Turing or newer card) for Fast
 
 ## Windows
 
@@ -61,49 +69,47 @@ Open in Mokuro Reader needs Chrome or Firefox as the default browser, because Sa
 
 OCR runs on the CPU or on Google Colab. The library is `manga` in your home folder, everything else is in `~/Library/Application Support/mokuromanager`.
 
-## How it fits together
-
-```
-Tauri window (Svelte, src/)
-   ⇅ thin Rust shell (src-tauri/)
-Manager process (backend/mokuro_backend/manager.py): imports, library, thumbnails, export, job queue. Never imports torch.
-   ⇅ JSON lines
-OCR worker process (backend/mokuro_backend/ocr_worker.py): torch and the models. Started on the first job, stopped after 5 idle minutes.
-```
-
-The mokuro package is not modified. `ocr_engine.py` subclasses it to batch text crops and report progress per page.
-
-## Running from this folder
-
-Needs `mokurovenv/` (Python 3.11), Node 20.19+, Rust, and the Tauri system libraries.
-
-```sh
-npm install
-npm run tauri dev       # run the app
-npm run tauri build     # release binary for this PC only, in src-tauri/target/release
-packaging/build.sh      # AppImage for other PCs, in release/ (needs Docker)
-packaging/build-windows.sh  # Windows installer, in release/ (built on Linux, needs Docker)
-packaging/build-macos.sh    # Mac .dmg, in release/ (needs an Apple Silicon Mac)
-npm run test:backend    # backend tests
-```
-
-`npm run dev` opens the UI in a normal browser with a fake backend, for UI work. Add `?scenario=busy`, `empty`, `setup` or `conflict` to the URL to see those states.
-
 ## Files on disk (AppImage)
 
 | Path | Contents |
 |---|---|
 | `manga/` beside the AppImage | The library, created on first launch. Its location is then remembered, so the AppImage can be moved |
 | `~/.config/mokuromanager/config.json` | The library location |
-| `~/.local/share/mokuromanager/` | Python, packages, models, thumbnails and logs. About 450 MB, 2.5 GB with local processing and Colab |
+| `~/.local/share/mokuromanager/` | Python, packages, models, thumbnails and logs. About 450 MB, a few GB with local processing and Colab |
 
-To uninstall, use Setup > Google Colab > Remove if you connected it, then delete the AppImage, the two hidden folders above and `~/.local/share/com.tsuyushirazu.mokuromanager` (window data).
+To uninstall, use Setup > Google Colab > Remove if you connected it, then delete the AppImage, the two folders above and `~/.local/share/com.tsuyushirazu.mokuromanager` (window data).
 
-## Files on disk (project folder)
+## How it fits together
 
-| Path | Contents |
-|---|---|
-| `manga/` | The library, with the same layout as the original app |
-| `temp/imports/` | One folder per import in progress, deleted afterwards |
-| `.mokuromanager/` | Thumbnail cache and logs (`manager.log`, `ocr-worker.log`) |
-| `~/.cache/manga-ocr`, `~/.cache/huggingface` | OCR models |
+```
+Tauri window (Svelte, src/)
+   ⇅ thin Rust shell (src-tauri/)
+Manager (backend/mokuro_backend/manager.py): imports, library, thumbnails, export, job queue, Colab. No torch.
+   ⇅ JSON lines
+OCR worker, one at a time, started on the first job and stopped after 5 idle minutes:
+   Best: ocr_worker.py, our mokuro fork (torch)
+   Fast: fast_worker.py, bokuno (ONNX Runtime)
+```
+
+Each model has its own Python environment, installed by Setup. Finished pages are saved as they come (`_ocr_cpt/` for Best, `_ocr_bokuno/` for Fast, beside the volumes), which is how a cancelled volume continues.
+
+## Development
+
+Needs Node 20.19+, Rust, the Tauri system libraries, Docker for the release builds, and a Python 3.11 environment in `mokurovenv/` (see `AGENTS.md`).
+
+```sh
+npm install
+npm run tauri dev           # run the app from this folder
+packaging/build.sh          # AppImage, in release/ (Docker)
+packaging/build-windows.sh  # Windows installer, in release/ (built on Linux, Docker)
+packaging/build-macos.sh    # Mac .dmg, in release/ (needs an Apple Silicon Mac; GitHub builds it on pushes to macos-test)
+npm run test:backend        # backend tests
+```
+
+`npm run dev` opens the UI in a normal browser with a fake backend, for UI work. Add `?scenario=busy`, `empty`, `setup`, `conflict`, `colab`, `fast` or `installed` to the URL to see those states.
+
+Run from this folder, the app keeps its library in `manga/` here and its logs, thumbnails and Python environments in `.mokuromanager/`. Models go to `~/.cache/huggingface`.
+
+## Licenses
+
+The app is for personal use. Best uses [our mokuro fork](https://github.com/nonsolvent/mokuro) (GPLv3, based on [GolyBidoof's rewrite](https://github.com/GolyBidoof/mokuro) of [kha-white's mokuro](https://github.com/kha-white/mokuro)) and the [manga-ocr-base-CPT-flex](https://huggingface.co/muscgab/manga-ocr-base-CPT-flex) weights (CC BY-NC-SA 4.0). Fast uses [bokuno](https://github.com/nonsolvent/bokuno) (MIT) and Kellenok's PP-OCRv6_manga model.

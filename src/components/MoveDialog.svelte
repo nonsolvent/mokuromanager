@@ -36,7 +36,7 @@
   }
 </script>
 
-<Dialog title={conflict ? "Replace the volume there?" : "Rename or move"} {onclose}>
+<Dialog title={conflict ? "Replace the volume there?" : "Rename"} {onclose}>
   {#if conflict}
     <p class="name">{conflict.name}</p>
     <p class="muted">

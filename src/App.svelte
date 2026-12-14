@@ -13,7 +13,6 @@
   import ExcludeDialog from "./components/ExcludeDialog.svelte";
   import InfoDialog from "./components/InfoDialog.svelte";
   import MoveDialog from "./components/MoveDialog.svelte";
-  import MoveTitleDialog from "./components/MoveTitleDialog.svelte";
   import NumberDialog from "./components/NumberDialog.svelte";
   import RenameTitleDialog from "./components/RenameTitleDialog.svelte";
   import RemoveOcrDialog from "./components/RemoveOcrDialog.svelte";
@@ -27,9 +26,8 @@
   let excluding = $state<Volume[] | null>(null);
   let removingOcr = $state<Volume[] | null>(null);
   let moving = $state<Volume | null>(null);
-  let movingMany = $state<Volume[] | null>(null);
   let numbering = $state<Volume[] | null>(null);
-  let renamingTitle = $state<string | null>(null);
+  let retitling = $state<Volume[] | null>(null);
   let display = $state<{ right: number; top: number } | null>(null);
 
   function openDisplay(event: MouseEvent) {
@@ -348,7 +346,7 @@
       <VolumeMenu
         volumes={menuVolumes} x={menu.x} y={menu.y} onclose={() => (menu = null)}
         ondismiss={() => { menu = null; selected.clear(); }} oninfo={(v) => (info = v)}
-        onmove={(v) => (moving = v)} onmovemany={(v) => (movingMany = v)} onnumber={(v) => (numbering = v)} onrenametitle={(t) => (renamingTitle = t)} onremoveocr={(v) => (removingOcr = v)} onexclude={(v) => (excluding = v)}
+        onmove={(v) => (moving = v)} onnumber={(v) => (numbering = v)} onrenametitle={(v) => (retitling = v)} onremoveocr={(v) => (removingOcr = v)} onexclude={(v) => (excluding = v)}
       />
     {/key}
   {/if}
@@ -358,14 +356,11 @@
   {#if display}
     <DisplayMenu right={display.right} top={display.top} onclose={() => (display = null)} />
   {/if}
-  {#if renamingTitle}
-    <RenameTitleDialog title={renamingTitle} onclose={() => (renamingTitle = null)} />
+  {#if retitling}
+    <RenameTitleDialog volumes={retitling} onclose={() => (retitling = null)} />
   {/if}
   {#if numbering}
     <NumberDialog volumes={numbering} onclose={() => (numbering = null)} />
-  {/if}
-  {#if movingMany}
-    <MoveTitleDialog volumes={movingMany} onclose={() => (movingMany = null)} />
   {/if}
   {#if moving}
     <MoveDialog volume={moving} onclose={() => (moving = null)} />

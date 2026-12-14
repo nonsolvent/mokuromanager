@@ -113,6 +113,33 @@ def test_generate_is_refused_when_mokuro_exists(client, tmp_path):
     assert "already has" in client.call("ocr.enqueue", path=str(volume))["error"]
 
 
+def test_a_development_manager_logs_what_started_each_job_and_with_which_model(client, tmp_path):
+    volume = tmp_path / "manga/Vol"
+    volume.mkdir(parents=True)
+    (tmp_path / "manga/Vol.mokuro").write_text("{}")  # refused, and still logged
+    client.call("ocr.enqueue", path=str(volume), target="colab", engine="legacy", source="Retry on Colab", selected="fast", stored="fast")
+    client.call("ocr.enqueue", path=str(volume), engine="fast", source="Generate", selected="fast")
+    first, second = (tmp_path / ".mokuromanager/jobs.log").read_text(encoding="utf-8").splitlines()
+    assert "Retry on Colab: engine=legacy (Setup: fast, DIFFERENT; saved: fast) target=colab" in first
+    assert "Generate: engine=fast (Setup: fast; saved: nothing) target=local" in second and str(volume) in second
+
+
+def test_an_installed_manager_keeps_no_job_log(tmp_path):
+    library = tmp_path / "lib"
+    (library / "Vol").mkdir(parents=True)
+    (library / "Vol.mokuro").write_text("{}")
+    client = Client(
+        tmp_path, "--data", str(tmp_path / "data"), "--config", str(tmp_path / "config.json"),
+        "--default-library", str(library), "--uv", str(tmp_path / "no-uv"),
+    )
+    try:
+        client.call("ocr.enqueue", path=str(library / "Vol"), engine="fast", source="Generate", selected="legacy")
+    finally:
+        client.process.stdin.close()
+        client.process.wait(timeout=10)
+    assert not list(tmp_path.rglob("jobs.log"))
+
+
 def test_export_needs_a_mokuro_file(client, tmp_path):
     volume = tmp_path / "manga/Vol"
     volume.mkdir(parents=True)
@@ -300,6 +327,13 @@ def test_a_fast_model_job_writes_mokuro_and_html_without_touching_mokuros_cache(
         assert data["ocr_engine"]["id"] == "bokuno" and len(data["pages"]) == 2
         texts = {line for page in data["pages"] for block in page["blocks"] for line in block["lines"]}
         assert "今日はとても" in texts
+        # Big text capped, small text kept; every line an upright rectangle, so readers of the
+        # .mokuro draw no diagonal text (backend/tests/reader_parity checks the real reader).
+        blocks = [block for page in data["pages"] for block in page["blocks"]]
+        assert blocks and all(block["font_size"] == min(block["font_size_raw"], 40) for block in blocks)
+        for quad in (quad for block in blocks for quad in block["lines_coords"]):
+            assert len({x for x, _ in quad}) == 2 and len({y for _, y in quad}) == 2
+            assert min(quad[2][0] - quad[0][0], quad[2][1] - quad[0][1]) <= 40
         assert (volume.parent / "巻 1.html").is_file()
         assert (volume.parent / "_ocr_bokuno/巻 1").is_dir() and not (volume.parent / "_ocr").exists()
         assert any(e["event"] == "system.device" and e["data"]["device"] == "cpu" for e in client.events)
@@ -450,6 +484,17 @@ def test_numbering_through_the_manager(client, tmp_path):
     result = client.call("library.renameMany", renames=[{"path": paths[0], "name": "S - Volume 1"}, {"path": paths[1], "name": "S - Volume 2"}])
     assert [Path(p).name for p in result["result"]] == ["S - Volume 1", "S - Volume 2"]
     assert sorted(p.name for p in (tmp_path / "manga/S").iterdir()) == ["S - Volume 1", "S - Volume 2"]
+
+
+def test_renaming_a_title_through_the_manager(client, tmp_path):
+    for name in ("a", "b"):
+        volume = tmp_path / "manga/S" / name
+        volume.mkdir(parents=True)
+        Image.new("RGB", (60, 80)).save(volume / "1.png")
+    result = client.call("library.renameTitle", title="S", name="New S")["result"]
+    assert [(Path(r["from"]).name, str(Path(r["to"]).relative_to(tmp_path / "manga"))) for r in result] == [("a", "New S/a"), ("b", "New S/b")]
+    assert [p.name for p in (tmp_path / "manga").iterdir()] == ["New S"]
+    assert "not a title folder" in client.call("library.renameTitle", title="../x", name="y")["error"]
 
 
 def test_moving_several_volumes_is_one_request(client, tmp_path):

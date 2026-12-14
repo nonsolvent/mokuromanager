@@ -41,5 +41,5 @@ typing-extensions==4.15.0
 urllib3==2.6.3
 yattag==1.16.1
 # Our mokuro fork (GolyBidoof's faster rewrite, reading with manga-ocr-base-CPT-flex) and CPT-flex's code.
-mokuro @ https://github.com/nonsolvent/mokuro/archive/7d68bd90aa82f3079f45d040f8f0893b007b91ee.tar.gz
+mokuro @ https://github.com/nonsolvent/mokuro/archive/352e137e9d707240cfa1dd8d26d18a77b535e9a3.tar.gz
 manga-ocr-cpt @ https://github.com/muscgab/manga-ocr-CPT/archive/3a267af89df14d4e399a3a7a82c924eb6eebf3fb.tar.gz

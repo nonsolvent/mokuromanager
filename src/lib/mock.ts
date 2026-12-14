@@ -91,6 +91,8 @@ export function mockTransport(): Transport {
     },
     "volume.read": ({ path }) => { calls.push(`read ${path}`); },
     "volume.openInReader": ({ path }) => { calls.push(`openInReader ${path}`); },
+    "volume.openManyInReader": ({ paths }) => { calls.push(`openManyInReader ${paths.join(", ")}`); },
+    "library.renameTitle": ({ title, name }) => { calls.push(`renameTitle ${title} -> ${name}`); return []; },
     "volume.export": ({ path, savePath }) => { calls.push(`export ${path} -> ${savePath}`); },
     "library.move": ({ path, name, title }) => {
       const v = volumes.find((v) => v.path === path)!;

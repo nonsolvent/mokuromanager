@@ -27,6 +27,6 @@ typing-extensions==4.15.0
 urllib3==2.6.3
 yattag==1.16.1
 # The manager writes bokuno's viewer and finishes Fast volumes after Colab (pure Python, no OCR packages).
-bokuno @ https://github.com/nonsolvent/bokuno/archive/8b92edc7617fdb6788f8d8a84362fdc642031e50.tar.gz
+bokuno @ https://github.com/nonsolvent/bokuno/archive/e58f04842308c8fe154dcc64a7562d464ee66d49.tar.gz
 # finish.py writes .mokuro/.html with the fork's code (no torch, no OCR packages).
-mokuro @ https://github.com/nonsolvent/mokuro/archive/7d68bd90aa82f3079f45d040f8f0893b007b91ee.tar.gz
+mokuro @ https://github.com/nonsolvent/mokuro/archive/352e137e9d707240cfa1dd8d26d18a77b535e9a3.tar.gz

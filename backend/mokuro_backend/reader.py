@@ -3,6 +3,12 @@
 The reader imports from a link: `#/upload?cbz=<url>` makes it fetch that .cbz, and the
 .mokuro with the same name beside it, from the user's browser. The URL here is a server on
 127.0.0.1, so the volume goes straight from this process to the browser.
+
+Several volumes go in one link: the reader imports every volume of an archive it is linked to,
+as from its upload dialog. Each is a folder at the archive's root with its .mokuro beside it
+(the reader pairs them only there), named "<title> - <volume>" so volumes of different titles
+with the same name stay apart. Series and volume names come from each .mokuro, not the folder.
+Checked in the real reader, volumes of two titles plus a standalone one.
 """
 from __future__ import annotations
 
@@ -55,6 +61,27 @@ def write_cbz(folder: Path, out: BinaryIO) -> None:
                 zf.write(page, arcname=page.relative_to(folder))
 
 
+def title_of(folder: Path, standalone: bool) -> str:
+    return folder.name if standalone else folder.parent.name
+
+
+def write_bundle(volumes: list[tuple[Path, bool]], out: BinaryIO) -> None:
+    """Several volumes in one archive, each with its .mokuro (see the module)."""
+    used: set[str] = set()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
+        for folder, standalone in volumes:
+            base = folder.name if standalone else f"{folder.parent.name} - {folder.name}"
+            unique, n = base, 2
+            while unique.casefold() in used:
+                unique, n = f"{base} ({n})", n + 1
+            used.add(unique.casefold())
+            base = unique
+            for page in sorted(folder.rglob("*")):
+                if page.is_file() and page.suffix.lower() in PAGE_EXTS:
+                    zf.write(page, arcname=f"{base}/{page.relative_to(folder).as_posix()}")
+            zf.writestr(f"{base}.mokuro", mokuro_data(folder, standalone))
+
+
 def mokuro_data(folder: Path, standalone: bool) -> bytes:
     data = mokuro_path(folder).read_bytes()
     if not standalone:
@@ -72,25 +99,36 @@ class ReaderServer:
 
     def __init__(self, temp_dir: Path):
         self.temp_dir = temp_dir
-        self.volumes: dict[str, tuple[Path, bool]] = {}
+        # A token's volumes: one for a single link, several for a bundle.
+        self.volumes: dict[str, list[tuple[Path, bool]]] = {}
         self.server: ThreadingHTTPServer | None = None
         self.lock = threading.Lock()
 
     def link(self, folder: Path, manga_dir: Path) -> str:
-        source = mokuro_path(folder)
-        if not source.exists():
-            raise FileNotFoundError(f"{source.name} does not exist yet")
-        standalone = folder.parent == manga_dir
+        return self.link_many([folder], manga_dir)
+
+    def link_many(self, folders: list[Path], manga_dir: Path) -> str:
+        """One link for these volumes: the volume's own .cbz for one, a bundle for several."""
+        for folder in folders:
+            source = mokuro_path(folder)
+            if not source.exists():
+                raise FileNotFoundError(f"{source.name} does not exist yet")
+        entries = [(folder, folder.parent == manga_dir) for folder in folders]
         # Other local programs and websites can reach the port, but can't guess this.
         token = uuid.uuid4().hex
         with self.lock:
             if self.server is None:
                 self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
                 threading.Thread(target=self.server.serve_forever, name="reader", daemon=True).start()
-            self.volumes[token] = (folder, standalone)
-        # The reader takes the series and volume names from the last two parts.
-        series = folder.name if standalone else folder.parent.name
-        path = "/".join(quote(part, safe="") for part in (token, series, f"{folder.name}.cbz"))
+            self.volumes[token] = entries
+        # The reader shows the last two parts as series and volume in its prompt.
+        titles = sorted({title_of(*entry) for entry in entries})
+        if len(entries) == 1:
+            series, name = titles[0], f"{folders[0].name}.cbz"
+        else:
+            series = titles[0] if len(titles) == 1 else f"{len(titles)} titles"
+            name = f"{len(entries)} volumes.zip"
+        path = "/".join(quote(part, safe="") for part in (token, series, name))
         cbz = f"http://127.0.0.1:{self.server.server_port}/{path}"
         return f"{READER}/#/upload?{urlencode({'cbz': cbz})}"
 
@@ -104,10 +142,12 @@ class ReaderServer:
                 # Unlinked while open, so nothing is left behind even if the app is killed.
                 # Not in /tmp, which is often RAM.
                 with tempfile.TemporaryFile(dir=owner.temp_dir) as body:
-                    if entry and path.endswith(".cbz"):
-                        write_cbz(entry[0], body)
-                    elif entry and path.endswith(".mokuro"):
-                        body.write(mokuro_data(*entry))
+                    if entry and len(entry) > 1 and path.endswith(".zip"):
+                        write_bundle(entry, body)
+                    elif entry and len(entry) == 1 and path.endswith(".cbz"):
+                        write_cbz(entry[0][0], body)
+                    elif entry and len(entry) == 1 and path.endswith(".mokuro"):
+                        body.write(mokuro_data(*entry[0]))
                     else:  # the reader also tries for a cover, then makes its own
                         self.send_response(404)
                         self._finish_headers(0)

@@ -218,8 +218,11 @@ def test_files_written_without_torch_match_mokuros(tmp_path):
             (cache / image).with_suffix(".json").write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
         subprocess.run([sys.executable, "-c", code, str(volume)], cwd=BACKEND, check=True, capture_output=True)
         data = json.loads((volume.parent / "巻 1.mokuro").read_text())
-        assert data.pop("title_uuid") and data.pop("volume_uuid")
-        outputs.append((json.dumps(data), (volume.parent / "巻 1.html").read_bytes()))
+        assert data.pop("title_uuid")
+        uuid = data.pop("volume_uuid")
+        viewer = (volume.parent / "巻 1.html").read_text(encoding="utf-8")
+        assert f'"id":"{uuid}"' in viewer  # the viewer keeps the reading place per volume
+        outputs.append((json.dumps(data), viewer.replace(uuid, "<volume_uuid>")))
     assert outputs[0] == outputs[1]
 
 

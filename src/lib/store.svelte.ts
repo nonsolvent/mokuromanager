@@ -394,6 +394,12 @@ class AppState {
 
   private updateJob(job: Job) {
     const previous = this.jobFor(job.path);
+    // A Colab job leaving the queue starts the "last heard from Colab" clocks afresh. They only moved
+    // with Colab's output, so a job started a while after the last one (13 min, the machine kept on)
+    // was reported as stalled from its first second.
+    if (job.target === "colab" && isActive(job) && job.state !== "queued" && (!previous || !isActive(previous) || previous.state === "queued")) {
+      this.colabOutputAt = this.colabAliveAt = Date.now();
+    }
     if (previous && job.done > previous.done) {
       // Pages restored from mokuro's cache finish instantly and would skew the
       // estimate, so only intervals that did real work are counted.
@@ -483,7 +489,7 @@ class AppState {
 
   /** Generate automatically: imported volumes that came with a .mokuro (from a ZIP) are left alone. */
   private async generateImported(paths: string[]) {
-    await this.generateMany(this.waitingForOcr.filter((v) => paths.includes(v.path)));
+    await this.generateMany(this.waitingForOcr.filter((v) => paths.includes(v.path)), "auto after import");
   }
 
   async downloadModels() {
@@ -501,9 +507,15 @@ class AppState {
   }
 
   /** machine: the Colab machine for the Fast model; the Legacy model always gets the GPU. */
-  async generate(path: string, target: Target = this.target, engine: Model = this.model, machine: ColabMachine = this.colabMachine) {
+  async generate(
+    path: string,
+    target: Target = this.target,
+    engine: Model = this.model,
+    machine: ColabMachine = this.colabMachine,
+    source = "Generate",
+  ) {
     try {
-      if (await this.readyToGenerate(target, engine)) await this.enqueue(path, target, engine, machine);
+      if (await this.readyToGenerate(target, engine)) await this.enqueue(path, target, engine, machine, source);
     } catch (e) {
       this.notify("error", (e as Error).message);
     }
@@ -515,16 +527,16 @@ class AppState {
   }
 
   async generateAll() {
-    const count = await this.generateMany(this.waitingForOcr);
+    const count = await this.generateMany(this.waitingForOcr, "Generate all");
     if (count) this.notify("info", `Queued ${count} ${count === 1 ? "volume" : "volumes"}`);
   }
 
   /** Queues the volumes with the current model and Local/Colab choice. Returns how many were queued. */
-  private async generateMany(volumes: Volume[]): Promise<number> {
+  private async generateMany(volumes: Volume[], source: string): Promise<number> {
     if (!volumes.length) return 0;
     try {
       if (!(await this.readyToGenerate(this.target, this.model))) return 0;
-      for (const volume of volumes) await this.enqueue(volume.path, this.target, this.model, this.colabMachine);
+      for (const volume of volumes) await this.enqueue(volume.path, this.target, this.model, this.colabMachine, source);
       return volumes.length;
     } catch (e) {
       this.notify("error", (e as Error).message);
@@ -549,10 +561,15 @@ class AppState {
     return true;
   }
 
-  private async enqueue(path: string, target: Target, engine: Model, machine: ColabMachine) {
+  /** source: what started the job; selected: the model chosen in Setup at that moment, and stored: its saved copy. Only a
+   * project-folder (development) manager logs them, to trace a job that ran with the other model. */
+  private async enqueue(path: string, target: Target, engine: Model, machine: ColabMachine, source: string) {
     // Colab: 0 asks for one page per CPU of the machine.
     const workers = engine !== "fast" ? 1 : target === "local" ? this.fastWorkers : this.colabMulti ? 0 : 1;
-    await call("ocr.enqueue", { path, target, engine, machine: engine === "fast" ? machine : "gpu", workers });
+    await call("ocr.enqueue", {
+      path, target, engine, machine: engine === "fast" ? machine : "gpu", workers, source, selected: this.model,
+      stored: localStorage.getItem(MODEL_KEY) ?? "",
+    });
   }
 
   /** Every queued and running job. Finished pages are kept, as with a single cancel. */
@@ -573,9 +590,13 @@ class AppState {
     await call("volume.read", { path }).catch((e) => this.notify("error", e.message));
   }
 
-  async openInReader(volume: Volume) {
+  /** One volume, or several in one link (any titles): the reader imports them all after one confirmation. */
+  async openInReader(volume: Volume | Volume[]) {
+    const volumes = (Array.isArray(volume) ? volume : [volume]).filter((v) => v.hasMokuro);
+    if (!volumes.length) return;
     try {
-      await call("volume.openInReader", { path: volume.path });
+      if (volumes.length === 1) await call("volume.openInReader", { path: volumes[0].path });
+      else await call("volume.openManyInReader", { paths: volumes.map((v) => v.path) });
       this.notify("info", "Confirm the import in your browser, and allow access to this device if it asks. Keep this app open until it finishes.");
     } catch (e) {
       this.notify("error", (e as Error).message);
@@ -635,6 +656,16 @@ class AppState {
     }
   }
 
+  /** Rename a title folder with all its volumes. Throws with the reason when refused. */
+  async renameTitle(title: string, name: string) {
+    const moved: { from: string; to: string }[] = await call("library.renameTitle", { title, name });
+    for (const { from, to } of moved) {
+      const volume = this.volumes.find((v) => v.path === from);
+      if (volume) this.movedTo(volume, to);
+    }
+    await this.refresh();
+  }
+
   /** Rename volumes of one title together (numbering). Throws with the reason when refused. */
   async renameMany(renames: { volume: Volume; name: string }[]) {
     const paths: string[] = await call("library.renameMany", { renames: renames.map((r) => ({ path: r.volume.path, name: r.name })) });
@@ -659,7 +690,7 @@ class AppState {
   /** Generate for several volumes: those without a .mokuro that aren't queued or running yet. */
   async generateSelected(volumes: Volume[]) {
     const waiting = new Set(this.waitingForOcr.map((v) => v.path));
-    const count = await this.generateMany(volumes.filter((v) => waiting.has(v.path)));
+    const count = await this.generateMany(volumes.filter((v) => waiting.has(v.path)), "Generate (selection)");
     if (count > 1) this.notify("info", `Queued ${count} volumes`);
   }
 

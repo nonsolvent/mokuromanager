@@ -355,3 +355,48 @@ def test_the_scan_skips_page_caches_but_finds_every_volume(tmp_path):
     png(manga / "_ocr_cpt/S/fake.png")  # never a volume
     (manga / "S/_ocr/V").mkdir(parents=True)
     assert sorted(v["path"] for v in library.scan(manga)) == [str(manga / "S/V"), str(manga / "Solo")]
+
+
+def test_renaming_a_title_moves_all_its_volumes_and_keeps_the_series_id(tmp_path):
+    manga = tmp_path / "manga"
+    volume_with_output(manga, "Old/巻 1")
+    volume_with_output(manga, "Old/巻 2")
+    (manga / "Old/巻 2.html").write_text("<head><title>巻 2 – Old</title></head>")  # the viewer's page title
+
+    moved = library.rename_title(manga / "Old", manga, " 新しい名前 ")
+
+    assert moved == [(manga / "Old/巻 1", manga / "新しい名前/巻 1"), (manga / "Old/巻 2", manga / "新しい名前/巻 2")]
+    assert not (manga / "Old").exists()
+    assert {p.split("/", 1)[0] for p in tree(manga)} == {"新しい名前"}
+    for cache in library.CACHE_DIRS:
+        assert (manga / "新しい名前" / cache / "巻 1/1.json").exists()
+    for vol in ("巻 1", "巻 2"):
+        data = mokuro_of(manga / "新しい名前" / vol)
+        assert (data["title"], data["title_uuid"], data["volume"]) == ("新しい名前", "t-old", vol)
+    assert (manga / "新しい名前/巻 2.html").read_text() == "<head><title>巻 2 – 新しい名前</title></head>"
+    assert (manga / "新しい名前/巻 1.html").read_text() == "old page"  # a page in another form is left as it is
+
+
+def test_renaming_a_title_only_changes_case_too(tmp_path):
+    manga = tmp_path / "manga"
+    volume_with_output(manga, "series/Vol1")
+    library.rename_title(manga / "series", manga, "Series")
+    assert [p.name for p in manga.iterdir()] == ["Series"]
+    assert mokuro_of(manga / "Series/Vol1")["title"] == "Series"
+
+
+def test_renaming_a_title_refuses_taken_names_volumes_and_bad_names(tmp_path):
+    manga = tmp_path / "manga"
+    volume_with_output(manga, "A/Vol1")
+    volume_with_output(manga, "B/Vol1")
+    png(manga / "Solo/1.png")
+    with pytest.raises(ValueError, match="already exists"):
+        library.rename_title(manga / "A", manga, "B")
+    with pytest.raises(ValueError, match="already exists"):
+        library.rename_title(manga / "A", manga, "Solo")
+    with pytest.raises(ValueError, match="is a volume"):
+        library.rename_title(manga / "Solo", manga, "Other")
+    with pytest.raises(ValueError, match="can't be"):
+        library.rename_title(manga / "A", manga, "a/b")
+    assert library.rename_title(manga / "A", manga, "A") == []
+    assert (manga / "A/Vol1").is_dir() and (manga / "B/Vol1").is_dir()

@@ -33,4 +33,4 @@ typer==0.29.3
 typer-slim==0.24.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-bokuno @ https://github.com/nonsolvent/bokuno/archive/8b92edc7617fdb6788f8d8a84362fdc642031e50.tar.gz
+bokuno @ https://github.com/nonsolvent/bokuno/archive/e58f04842308c8fe154dcc64a7562d464ee66d49.tar.gz

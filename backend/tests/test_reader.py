@@ -94,3 +94,36 @@ def test_safari_users_are_told_and_no_other_browser_is_opened(tmp_path, monkeypa
         with pytest.raises(RuntimeError, match="Safari doesn't allow"):
             reader.open_link("https://x")
     assert opened == (["https://x"] if works else [])
+
+
+def test_several_volumes_of_different_titles_go_in_one_archive(tmp_path):
+    manga = tmp_path / "manga"
+    make_volume(manga / "Alpha" / "巻 1", "Alpha")
+    make_volume(manga / "Beta" / "巻 1", "Beta")
+    make_volume(manga / "Solo", "manga")
+    folders = [manga / "Alpha" / "巻 1", manga / "Beta" / "巻 1", manga / "Solo"]
+
+    url = cbz_url(ReaderServer(tmp_path).link_many(folders, manga))
+
+    # The reader's prompt names the last two parts.
+    assert [unquote(p) for p in urlsplit(url).path.split("/")[2:]] == ["3 titles", "3 volumes.zip"]
+    with zipfile.ZipFile(io.BytesIO(get(url))) as zf:
+        files = {name: zf.read(name) for name in zf.namelist()}
+    # Folder and .mokuro side by side at the root, where the reader pairs them.
+    assert set(files) == {
+        "Alpha - 巻 1/1.png", "Alpha - 巻 1/extra/2.JPG", "Alpha - 巻 1.mokuro",
+        "Beta - 巻 1/1.png", "Beta - 巻 1/extra/2.JPG", "Beta - 巻 1.mokuro",
+        "Solo/1.png", "Solo/extra/2.JPG", "Solo.mokuro",
+    }
+    assert json.loads(files["Alpha - 巻 1.mokuro"])["title"] == "Alpha"
+    assert json.loads(files["Solo.mokuro"])["title"] == "Solo"  # its own series, as for one volume
+    with pytest.raises(urllib.error.HTTPError, match="404"):  # no .mokuro beside a bundle
+        get(url.removesuffix(".zip") + ".mokuro")
+
+
+def test_a_bundle_of_one_title_is_named_after_it(tmp_path):
+    manga = tmp_path / "manga"
+    make_volume(manga / "Alpha" / "巻 1", "Alpha")
+    make_volume(manga / "Alpha" / "巻 2", "Alpha")
+    url = cbz_url(ReaderServer(tmp_path).link_many([manga / "Alpha" / "巻 1", manga / "Alpha" / "巻 2"], manga))
+    assert [unquote(p) for p in urlsplit(url).path.split("/")[2:]] == ["Alpha", "2 volumes.zip"]

@@ -81,8 +81,8 @@
           {/if}
           <div class="choices">
             <!-- The same model: only it can resume the pages Colab finished. -->
-            <button class="btn" onclick={() => app.generate(job.path, "colab", job.engine, job.machine)}>Retry on Colab</button>
-            <button class="btn" onclick={() => app.generate(job.path, "local", job.engine)}>Finish locally</button>
+            <button class="btn" onclick={() => app.generate(job.path, "colab", job.engine, job.machine, "Retry on Colab")}>Retry on Colab</button>
+            <button class="btn" onclick={() => app.generate(job.path, "local", job.engine, undefined, "Finish locally")}>Finish locally</button>
           </div>
         {/if}
         {#if job.state === "running"}

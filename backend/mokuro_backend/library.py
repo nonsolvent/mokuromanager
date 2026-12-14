@@ -357,6 +357,42 @@ def rename_many(manga_dir: Path, renames: list[tuple[Path, str]]) -> list[dict]:
     return results
 
 
+def rename_title(title_dir: Path, manga_dir: Path, name: str) -> list[tuple[Path, Path]]:
+    """Rename a title folder. Everything of its volumes is inside it (folders, .mokuro, .html, page
+    caches), so it all moves along. Each .mokuro gets the new title and keeps its title_uuid, so
+    readers keep the series. The .html pages link images by volume folder, which doesn't change;
+    only the "<volume> – <title>" page title is patched (both models write bokuno's viewer).
+    Returns (old, new) volume folders.
+    A name that is taken is refused: Move to title… merges titles."""
+    name = _clean_name(name, "A title")
+    if title_dir.parent != manga_dir or not title_dir.is_dir():
+        raise ValueError(f"{title_dir.name} is not a title folder.")
+    if any(p.is_file() and p.suffix.lower() in COVER_EXTS for p in title_dir.iterdir()):
+        raise ValueError(f"{title_dir.name} is a volume, not a title.")
+    target = manga_dir / name
+    if target == title_dir:
+        return []
+    if not _same(target, title_dir) and (target.exists() or mokuro_path(target).exists() or html_path(target).exists()):
+        raise ValueError(f"{name} already exists. To put these volumes into it, select them and use Move to title.")
+    volumes = sorted(
+        item for item in title_dir.iterdir() if item.is_dir() and item.name not in CACHE_DIRS and _holds_images(item)
+    )
+    _move(title_dir, target)
+    old_title = title_dir.name
+    for volume in volumes:
+        moved = target / volume.name
+        if mokuro_path(moved).exists():
+            _patch_mokuro(mokuro_path(moved), {"title": name})
+        page = html_path(moved)
+        if page.exists():
+            text = page.read_text(encoding="utf-8")
+            old_head = f"<title>{html.escape(volume.name)} – {html.escape(old_title)}</title>"
+            if old_head in text:
+                new_head = f"<title>{html.escape(volume.name)} – {html.escape(name)}</title>"
+                page.write_text(text.replace(old_head, new_head, 1), encoding="utf-8")
+    return [(volume, target / volume.name) for volume in volumes]
+
+
 def _move_html(folder: Path, target: Path) -> None:
     """The reader page links its images by folder name, so a renamed volume gets the new name patched in.
     Both viewers (mokuro's and bokuno's) write each link as quote(folder) + "/" + image. A page in a form

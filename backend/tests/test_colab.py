@@ -495,8 +495,9 @@ def test_fast_colab_volume_is_finished_here_from_the_wheel_without_onnx(tmp_path
     cache.mkdir(parents=True)
     for name in ("1.png", "2.png"):
         Image.new("RGB", (60, 80)).save(volume / name)
-        page = {"version": "0.1.0", "img_width": 60, "img_height": 80, "blocks": [],
-                "ocr_engine": {"id": "bokuno", "model_revision": models.FAST_REVISION}}
+        page = {"version": "0.1.0", "img_width": 60, "img_height": 80, "ocr_engine": {"id": "bokuno", "model_revision": models.FAST_REVISION},
+                "blocks": [{"box": [1, 2, 60, 80], "vertical": True, "font_size": 50, "lines": ["大きい"],
+                            "lines_coords": [[[5, 2], [55, 4], [52, 80], [2, 78]]]}]}
         (cache / name).with_suffix(".json").write_text(json.dumps(page))
     service = OcrService(tmp_path / "log", lambda event, /, **data: None, lambda: None, Colab(tmp_path / "state"))
     job = Job(path=str(volume), name=volume.name, target="colab", engine="fast")
@@ -504,7 +505,12 @@ def test_fast_colab_volume_is_finished_here_from_the_wheel_without_onnx(tmp_path
     assert job.state == "done", (tmp_path / "log").read_text()
     data = json.loads((volume.parent / "巻 1.mokuro").read_text(encoding="utf-8"))
     assert [p["img_path"] for p in data["pages"]] == ["1.png", "2.png"]
-    assert (volume.parent / "巻 1.html").is_file()
+    block = data["pages"][0]["blocks"][0]
+    assert (block["font_size"], block["font_size_raw"]) == (40, 50)  # big text capped
+    (quad,) = block["lines_coords"]  # upright, and no thicker than the cap
+    assert len({x for x, _ in quad}) == 2 and len({y for _, y in quad}) == 2 and quad[1][0] - quad[0][0] == 40
+    html = (volume.parent / "巻 1.html").read_text(encoding="utf-8")
+    assert '"fs_raw":50' in html
 
 
 def test_pages_at_once_only_applies_to_the_fast_model_on_this_computer(service, volume, tmp_path):

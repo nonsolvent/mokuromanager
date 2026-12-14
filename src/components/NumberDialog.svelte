@@ -8,7 +8,11 @@
   // svelte-ignore state_referenced_locally
   const chosen = [...volumes];
   const title = chosen[0]?.title ?? null;
-  let pattern = $state<"titled" | "plain">(title ? "titled" : "plain");
+  const PREFIX_KEY = "number-prefix";
+  let pattern = $state<"titled" | "plain" | "custom">(title ? "titled" : "plain");
+  // What goes before the number, exactly as typed ("Vol. " gives "Vol. 1"). The last one is kept.
+  let prefix = $state(localStorage.getItem(PREFIX_KEY) ?? "");
+  let prefixField = $state<HTMLInputElement>();
   let start = $state(1);
   let error = $state("");
   let working = $state(false);
@@ -16,12 +20,14 @@
   const names = $derived(
     chosen.map((_, i) => {
       const n = (Number.isFinite(start) ? Math.max(0, Math.floor(start)) : 1) + i;
+      if (pattern === "custom") return `${prefix}${n}`.trim();
       return pattern === "titled" && title ? `${title} - Volume ${n}` : `Volume ${n}`;
     }),
   );
   const changed = $derived(names.some((name, i) => name !== chosen[i].name));
 
   async function rename() {
+    if (pattern === "custom") localStorage.setItem(PREFIX_KEY, prefix);
     working = true;
     error = "";
     try {
@@ -43,6 +49,11 @@
         {title ?? "Title"} - Volume N
       </label>
       <label class="check small"><input type="radio" name="pattern" value="plain" bind:group={pattern} />Volume N</label>
+      <label class="check small">
+        <input type="radio" name="pattern" value="custom" bind:group={pattern} onchange={() => prefixField?.focus()} />
+        <input class="prefix" type="text" placeholder="Your text before N" aria-label="Text before the number"
+          bind:this={prefixField} bind:value={prefix} onfocus={() => (pattern = "custom")} />N
+      </label>
     </div>
     <label class="start small">
       First number
@@ -68,6 +79,10 @@
   .check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .check input { margin: 0; accent-color: var(--accent); }
   .off { opacity: 0.55; cursor: default; }
+  .prefix {
+    width: 150px; font: inherit; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--surface); color: var(--ink);
+  }
   .start { display: inline-flex; align-items: center; gap: 8px; }
   .start input {
     width: 72px; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;

@@ -3,14 +3,14 @@
   import { app, hasOcr, isActive, type Volume } from "../lib/store.svelte";
   import Icon from "./Icon.svelte";
 
-  let { volumes, x, y, onclose, ondismiss, oninfo, onmove, onmovemany, onnumber, onremoveocr, onexclude }: {
+  let { volumes, x, y, onclose, ondismiss, oninfo, onmove, onmovemany, onnumber, onrenametitle, onremoveocr, onexclude }: {
     /** One volume, or the selection. */
     volumes: Volume[]; x: number; y: number; onclose: () => void;
     /** A left click outside the menu: close it and clear the selection. */
     ondismiss: () => void;
     oninfo: (volume: Volume) => void; onmove: (volume: Volume) => void;
     onremoveocr: (volumes: Volume[]) => void; onexclude: (volumes: Volume[]) => void;
-    onmovemany: (volumes: Volume[]) => void; onnumber: (volumes: Volume[]) => void;
+    onmovemany: (volumes: Volume[]) => void; onnumber: (volumes: Volume[]) => void; onrenametitle: (title: string) => void;
   } = $props();
 
   const volume = $derived(volumes[0]);
@@ -20,6 +20,7 @@
   });
   const withOcr = $derived(volumes.filter((v) => hasOcr(v) && !isActive(app.jobFor(v.path))).length);
   const idle = $derived(volumes.filter((v) => !isActive(app.jobFor(v.path))).length);
+  const readable = $derived(volumes.filter((v) => v.hasMokuro).length);
   const colab = $derived(app.target === "colab" ? " on Colab" : "");
   const oneTitle = $derived(new Set(volumes.map((v) => v.title ?? "")).size === 1);
 
@@ -71,8 +72,15 @@
       <Icon name="text" />Generate mokuro{colab}{waiting ? ` (${waiting})` : ""}
     </button>
     <hr />
+    <button role="menuitem" disabled={!readable} title={readable < volumes.length ? "Only volumes with a .mokuro" : undefined} onclick={() => run(() => app.openInReader(volumes))}>
+      <Icon name="external" />Open in Mokuro Reader{readable ? ` (${readable})` : ""}
+    </button>
+    <hr />
     <button role="menuitem" disabled={!idle} onclick={() => run(() => onmovemany(volumes))}><Icon name="pencil" />Move to title…</button>
     <button role="menuitem" disabled={!oneTitle || idle < volumes.length} title={!oneTitle ? "Select volumes of one title" : idle < volumes.length ? "Cancel OCR first" : undefined} onclick={() => run(() => onnumber(volumes))}><Icon name="pencil" />Number volumes…</button>
+    {#if oneTitle && volumes[0].title}
+      <button role="menuitem" onclick={() => run(() => onrenametitle(volumes[0].title!))}><Icon name="pencil" />Rename title…</button>
+    {/if}
     <button role="menuitem" disabled={!withOcr} onclick={() => run(() => onremoveocr(volumes))}><Icon name="x" />Remove OCR…{withOcr ? ` (${withOcr})` : ""}</button>
     <button role="menuitem" class="danger" disabled={!idle} onclick={() => run(() => onexclude(volumes))}><Icon name="trash" />Exclude…{` (${idle})`}</button>
   {:else}
@@ -90,6 +98,9 @@
   <button role="menuitem" onclick={() => run(() => oninfo(volume))}><Icon name="info" />Info</button>
   <hr />
   <button role="menuitem" disabled={active} title={active ? "Cancel OCR first" : undefined} onclick={() => run(() => onmove(volume))}><Icon name="pencil" />Rename / move…</button>
+  {#if volume.title}
+    <button role="menuitem" onclick={() => run(() => onrenametitle(volume.title!))}><Icon name="pencil" />Rename title…</button>
+  {/if}
   <button role="menuitem" disabled={active || !hasOcr(volume)} title={active ? "Cancel OCR first" : undefined} onclick={() => run(() => onremoveocr([volume]))}><Icon name="x" />Remove OCR…</button>
   <button role="menuitem" class="danger" disabled={active} title={active ? "Cancel OCR first" : undefined} onclick={() => run(() => onexclude([volume]))}><Icon name="trash" />Exclude…</button>
   {/if}

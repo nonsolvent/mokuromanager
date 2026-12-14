@@ -16,6 +16,7 @@ import threading
 import traceback
 import uuid
 import webbrowser
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -70,6 +71,7 @@ class Manager:
             "library.setFolder": self.set_library_folder,
             "library.move": self.move_volume,
             "library.renameMany": self.rename_many,
+            "library.renameTitle": self.rename_title,
             "library.moveMany": self.move_many,
             "setup.status": self.installer.status,
             "setup.install": self.installer.install,
@@ -94,6 +96,7 @@ class Manager:
             "colab.disconnect": self.disconnect_colab,
             "volume.read": self.read_volume,
             "volume.openInReader": self.open_in_reader,
+            "volume.openManyInReader": self.open_many_in_reader,
             "volume.export": self.export_volume,
             "volume.exclude": self.exclude_volume,
             "volume.removeOcr": self.remove_ocr,
@@ -115,15 +118,33 @@ class Manager:
         self.channel.event("library.changed")
 
     def enqueue(
-        self, path: str, target: str = "local", engine: str = "legacy", machine: str = "gpu", workers: int = 1
+        self, path: str, target: str = "local", engine: str = "legacy", machine: str = "gpu", workers: int = 1,
+        source: str = "", selected: str = "", stored: str = "",
     ) -> None:
         """machine: the Colab machine for the Fast model, "gpu" or "cpu". The Legacy model always uses the GPU.
-        workers: pages the Fast model reads at once. On Colab only 1, or 0 for as many as the machine has CPUs."""
+        workers: pages the Fast model reads at once. On Colab only 1, or 0 for as many as the machine has CPUs.
+        source, selected, stored: what started the job, the model chosen in Setup then and its saved copy, for the
+        development log."""
+        if not self.layout.managed:
+            self._log_job(path, target, engine, machine, workers, source, selected, stored)
         self.installer.check_ready(target, engine)
         local_fast = target == "local" and engine == "fast"
         if local_fast and not self.layout.managed and not self.layout.fast_python.exists():
             raise ValueError(f"The Fast model isn't set up in this project folder: {self.layout.fast_python} is missing.")
         self.ocr.enqueue(self.volume(path), target, engine, machine, workers)
+
+    def _log_job(self, path, target, engine, machine, workers, source, selected, stored) -> None:
+        """Development builds only (a project folder): one line per job asked for, kept across starts, to trace
+        a job that ran with another model than the one chosen in Setup."""
+        line = (f"{datetime.now().isoformat(timespec='seconds')}  {source or '?'}: engine={engine}"
+                f" (Setup: {selected or '?'}{', DIFFERENT' if selected and selected != engine else ''};"
+                f" saved: {stored or 'nothing'})"
+                f" target={target} machine={machine} workers={workers}  {path}\n")
+        try:
+            with (self.state_dir / "jobs.log").open("a", encoding="utf-8") as log:
+                log.write(line)
+        except OSError:
+            traceback.print_exc()
 
     def volume(self, path: str) -> Path:
         folder = Path(path)
@@ -221,6 +242,10 @@ class Manager:
     def open_in_reader(self, path: str) -> None:
         open_link(self.reader.link(self.volume(path), self.manga_dir))
 
+    def open_many_in_reader(self, paths: list[str]) -> None:
+        """One link for all of them, of any titles: the reader imports every volume it brings."""
+        open_link(self.reader.link_many([self.volume(path) for path in paths], self.manga_dir))
+
     def export_volume(self, path: str, savePath: str) -> None:
         library.export_zip(self.volume(path), Path(savePath))
 
@@ -280,6 +305,20 @@ class Manager:
             self.ocr.dismiss(str(folder))
         self.channel.event("library.changed")
         return [r["path"] for r in results]
+
+    def rename_title(self, title: str, name: str) -> list[dict]:
+        """Rename a title folder with all its volumes. Returns [{"from", "to"}] volume paths."""
+        folder = (self.manga_dir / title).resolve()
+        if folder.parent != self.manga_dir.resolve():
+            raise ValueError(f"{title} is not a title folder.")
+        with self.import_lock:
+            if any(folder in b.resolve().parents for b in self.ocr.busy_paths()):
+                raise ValueError(f"OCR is running in {title}. Cancel it or wait for it to finish first.")
+            moved = library.rename_title(self.manga_dir / title, self.manga_dir, name)
+        for old, _ in moved:
+            self.ocr.dismiss(str(old))
+        self.channel.event("library.changed")
+        return [{"from": str(old), "to": str(new)} for old, new in moved]
 
     def remove_ocr(self, path: str) -> None:
         folder = self.volume(path)

@@ -149,6 +149,20 @@ def allow_prompts() -> None:
             pass
 
 
+def showing(name: str) -> bool:
+    return any(name in n.names and n.role in driver.CLICKABLE for n in app.nodes())
+
+
+def close_setup() -> None:
+    """Setup's last button says Done after anything was changed in it, Skip for now on a first visit
+    with nothing set up, else Close (SetupDialog.svelte)."""
+    for name in ("Done", "Close", "Skip for now"):
+        if showing(name):
+            app.click(name)
+            return
+    app.click("Done")  # reports what the window shows
+
+
 def panel_open() -> bool:
     return len(app.windows()) > 1 or any(n.role == "AXSheet" for n in app.nodes())
 
@@ -474,7 +488,7 @@ def _():
     picture("Later")
     setup_done("Local processing", 420)
     picture("Finished")
-    app.click("Close")
+    close_setup()
 
 
 @step("Local OCR", "Run one volume and queue another", "Long Volume is being read and 巻 1 waits. Activity shows 'Local OCR runs on the CPU'.")
@@ -544,7 +558,7 @@ def _():
     app.click("Enable", near="Google Colab")
     setup_done("Google Colab", 180)
     picture()
-    app.click("Close")
+    close_setup()
 
 
 @step("Colab", "Google's real sign-in page", "The app explains Colab. Then Google's page opens in the browser and the app asks for the code. The script stops there.")
@@ -644,6 +658,8 @@ def _():
 def _():
     other = HOME / "mm-other-library"
     other.mkdir(exist_ok=True)
+    if not showing("Change"):  # Setup is left open by "An update for a part", unless that didn't run
+        app.click("Setup")
     app.click("Change")
     choose(other)
     app.wait_for(str(other))
@@ -651,7 +667,7 @@ def _():
     app.click("Change")
     choose(MANGA)
     app.wait_for(str(MANGA))
-    app.click("Close")
+    close_setup()
     app.find("Long Volume")
 
 
@@ -681,7 +697,7 @@ def _():
         app.find("Enable", near=part, seconds=60)
         check(not (DATA / "envs" / env).exists(), f"{part} left its packages behind")
     picture()
-    app.click("Skip for now")
+    close_setup()
 
 
 # ---------------------------------------------------------------- Window
@@ -745,8 +761,8 @@ def recover() -> None:
         for _ in range(3):
             if panel_open():
                 key("escape")
-        for name in ("Close menu", "Cancel", "Cancel import", "Keep", "Close", "Skip for now", "Continue in background", "Clear"):
-            if running() and any(name in n.names and n.role in driver.CLICKABLE for n in app.nodes()):
+        for name in ("Close menu", "Cancel", "Cancel import", "Keep", "Done", "Close", "Skip for now", "Continue in background", "Clear"):
+            if running() and showing(name):
                 app.click(name, seconds=1)
         app.find("Pick files", seconds=2)
     except Exception:

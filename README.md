@@ -39,7 +39,7 @@ Pick one in Setup. Both can be installed; each volume remembers which one made i
 | What | [Mokuro fork](https://github.com/nonsolvent/mokuro) with manga-ocr-base-CPT-flex, a retrained manga-ocr | [bokuno](https://github.com/nonsolvent/bokuno) with PP-OCRv6_manga on ONNX Runtime |
 | Speed on a CPU (Ryzen 5 5675U, capped) | 2.5 s a page | 0.35 s a page |
 | Size | about 2 GB | about 350 MB |
-| Accuracy | best | slightly lower |
+| Character errors ([JMangaBench_Read](https://github.com/muscgab/JMangaBench_Read), lower is better) | 1.53% | 1.65% |
 
 Both write the same files: a `.mokuro` beside the volume, for Mokuro Reader and other mokuro tools, and an `.html` page to read it in a browser. The page and Mokuro Reader show the text the same way: same lines, same sizes. Very large text (sound effects) is capped so it doesn't cover the page, and where boxes overlap the smaller letters (dialogue) stay on top.
 

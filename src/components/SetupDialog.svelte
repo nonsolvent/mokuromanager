@@ -138,7 +138,7 @@
           {/if}
           {#if part === "colab"}
             <div class="machine">
-              {#if app.model === "fast"}
+              {#if app.model === "fast" && state?.installed}
                 <span class="small">Colab machine</span>
                 {@render choice("Colab machine", machines.map((m) => ({ value: m.machine, name: m.name })), app.colabMachine, changed((m: ColabMachine) => app.setColabMachine(m)))}
                 <p class="muted small">{machines.find((m) => m.machine === app.colabMachine)?.about}</p>

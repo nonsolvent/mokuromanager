@@ -86,6 +86,9 @@ def chosen_steps() -> list[tuple]:
         sys.exit(f"steps.txt names unknown steps: {unknown}")
     while more := {NEEDS[title] for title in wanted if title in NEEDS} - wanted:
         wanted |= more
+    if any(section == "Import" for section, title, _, _ in steps if title in wanted):
+        # Imports build the library the later steps use, so they run together, on an empty library.
+        wanted |= {title for section, title, _, _ in steps if section == "Import"}
     return [s for s in steps if s[1] in wanted]
 
 
@@ -596,6 +599,8 @@ def _():
 
 @step("Colab", "Set up Colab", "Google Colab becomes 'Enabled'.")
 def _():
+    if showing("Pick files"):  # Setup is closed when earlier steps were left out
+        app.click("Setup")
     app.click("Enable", near="Google Colab")
     setup_done("Google Colab", 180)
     picture()
@@ -862,7 +867,8 @@ def main() -> None:
     dumps = []
     todo = chosen_steps()
     if len(todo) < len(steps):
-        fill_library()
+        if not any(section == "Import" for section, *_ in todo):
+            fill_library()
         if todo[0][1] != "Open the app":
             launch()
             app.click("Skip for now")

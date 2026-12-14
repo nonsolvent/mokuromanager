@@ -21,7 +21,6 @@
   }
 
   function duration(seconds: number) {
-    if (seconds < 60) return "under a minute";
     const minutes = Math.round(seconds / 60);
     if (minutes < 60) return `${minutes} min`;
     return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -47,7 +46,8 @@
       case "failed": return job.target === "colab" ? `Paused: ${job.error}. Finished pages are kept.` : `Failed: ${job.error}. Finished pages are kept, so generating again resumes here.`;
       case "done": return `Finished ${job.total} pages`;
       case "running": {
-        const left = job.secondsPerPage ? ` · about ${duration((job.total - job.done) * job.secondsPerPage)} left` : "";
+        const seconds = (job.total - job.done) * (job.secondsPerPage ?? 0);
+        const left = !job.secondsPerPage ? "" : seconds < 60 ? " · under a minute left" : ` · about ${duration(seconds)} left`;
         return `Page ${job.done} of ${job.total}${left}`;
       }
     }

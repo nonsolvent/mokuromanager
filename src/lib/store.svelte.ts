@@ -81,6 +81,7 @@ export const isActive = (job?: Job) => !!job && ACTIVE.has(job.state);
 
 // Where new jobs run. Colab only counts once its upload notice has been accepted.
 const TARGET_KEY = "processing";
+const SHELF_KEY = "last-shelf";
 const CONSENT_KEY = "colab-accepted";
 const SETUP_SEEN_KEY = "setup-seen";
 const MODEL_KEY = "model";
@@ -210,6 +211,7 @@ class AppState {
     });
 
     const info = await this.loadInfo();
+    this.showLastShelf();
     window.addEventListener("focus", () => (this.managed && !this.libraryFound ? this.loadInfo().then(() => this.refresh()) : this.refresh()));
     this.device = info.device;
     this.jobs = (await call<Job[]>("ocr.jobs")).filter((j) => j.state !== "cancelled");
@@ -402,13 +404,35 @@ class AppState {
     }
   }
 
+  /** The shelf as it was at the last scan, shown at once: a first scan of a large library takes a moment. */
+  private showLastShelf() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SHELF_KEY) ?? "null");
+      if (saved?.library !== this.library || !this.libraryFound) return;
+      this.volumes = saved.volumes;
+      this.requestThumbs();
+      this.loaded = true;
+    } catch {
+      localStorage.removeItem(SHELF_KEY);
+    }
+  }
+
+  private requestThumbs() {
+    const missing = this.volumes.map((v) => v.cover).filter((c) => !this.requestedThumbs.has(c));
+    if (missing.length) {
+      missing.forEach((c) => this.requestedThumbs.add(c));
+      call("library.thumbs", { covers: missing }).catch(() => {});
+    }
+  }
+
   async refresh() {
     try {
       this.volumes = await call<Volume[]>("library.list");
-      const missing = this.volumes.map((v) => v.cover).filter((c) => !this.requestedThumbs.has(c));
-      if (missing.length) {
-        missing.forEach((c) => this.requestedThumbs.add(c));
-        call("library.thumbs", { covers: missing }).catch(() => {});
+      this.requestThumbs();
+      try {
+        localStorage.setItem(SHELF_KEY, JSON.stringify({ library: this.library, volumes: this.volumes }));
+      } catch {
+        localStorage.removeItem(SHELF_KEY); // too large to keep: the next start waits for the scan
       }
     } catch (e) {
       this.notify("error", `Could not read the library: ${(e as Error).message}`);

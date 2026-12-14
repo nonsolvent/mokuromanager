@@ -124,4 +124,4 @@ Run from this folder, the app keeps its library in `manga/` here and its logs, t
 
 ## Licenses
 
-The app is for personal use. Best uses a [mokuro fork](https://github.com/nonsolvent/mokuro) (GPLv3, based on [GolyBidoof's rewrite](https://github.com/GolyBidoof/mokuro) of [kha-white's mokuro](https://github.com/kha-white/mokuro)) and the [manga-ocr-base-CPT-flex](https://huggingface.co/muscgab/manga-ocr-base-CPT-flex) weights (CC BY-NC-SA 4.0). Fast uses [bokuno](https://github.com/nonsolvent/bokuno) (MIT) and Kellenok's PP-OCRv6_manga model.
+"Best" uses a [mokuro fork](https://github.com/nonsolvent/mokuro) (GPLv3, based on [GolyBidoof's rewrite](https://github.com/GolyBidoof/mokuro) of [kha-white's mokuro](https://github.com/kha-white/mokuro)) and the [manga-ocr-base-CPT-flex](https://huggingface.co/muscgab/manga-ocr-base-CPT-flex) weights (CC BY-NC-SA 4.0). "Fast" uses [bokuno](https://github.com/nonsolvent/bokuno) (MIT) and Kellenok's PP-OCRv6_manga model.

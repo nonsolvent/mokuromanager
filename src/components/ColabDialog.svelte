@@ -54,9 +54,9 @@
 <Dialog title={managing ? "Google Colab" : "Process on Google Colab"} onclose={close}>
   {#if managing}
     <p>Connected as <strong>{app.colab.email}</strong>.</p>
-    <p class="muted">Disconnecting removes the sign-in from this computer. To withdraw the permission itself, use your Google account's security settings.</p>
+    <p class="muted">Disconnecting removes the sign-in from the app. To withdraw the permission itself, use your Google account's security settings.</p>
   {:else if step === "intro"}
-    <p>OCR runs on a free Google GPU instead of this computer.</p>
+    <p>OCR runs on a free Google GPU instead of locally.</p>
     <ul class="muted">
       <li>The volume's pages are uploaded to a temporary Google machine, which is shut down when you close the app.</li>
       <li>Google asks you to approve access for “Google Auth Library”, not mokuro manager. That is the sign-in Google's own Colab tool uses. It covers Colab, Google Cloud and Drive files it creates. This app only uses Colab.</li>

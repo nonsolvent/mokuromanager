@@ -1,0 +1,49 @@
+name: macOS build
+# Only the DMG, no walkthrough or OCR tests: push to macos-build, or start it from the Actions tab.
+on:
+  push:
+    branches: [macos-build]
+  workflow_dispatch:
+concurrency:  # a new push stops the older run
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dmg:
+    runs-on: macos-15  # Apple Silicon
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4  # the walkthrough's cache: same key
+        id: cache
+        with:
+          path: |
+            packaging/.cache/target-macos/release/.fingerprint
+            packaging/.cache/target-macos/release/build
+            packaging/.cache/target-macos/release/deps
+            packaging/.cache/uv
+            packaging/.cache/uv-python
+            ~/.cargo/registry
+          key: macos-app-${{ hashFiles('src-tauri/Cargo.lock', 'backend/requirements/base.txt', 'packaging/build-macos.sh') }}
+      - name: Build the app
+        run: |
+          packaging/build-macos.sh 2>&1 | tee build.txt
+          test -f release/mokuro-manager-arm64.dmg || { echo "::error::$(tail -n 25 build.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" release/mokuro-manager-arm64.dmg
+          codesign --verify --deep --strict "$RUNNER_TEMP/dmg/mokuro manager.app" || { echo "::error::The signature is not valid."; exit 1; }
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          echo "::notice::DMG size: $(du -h release/mokuro-manager-arm64.dmg | cut -f1)"
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            packaging/.cache/target-macos/release/.fingerprint
+            packaging/.cache/target-macos/release/build
+            packaging/.cache/target-macos/release/deps
+            packaging/.cache/uv
+            packaging/.cache/uv-python
+            ~/.cargo/registry
+          key: macos-app-${{ hashFiles('src-tauri/Cargo.lock', 'backend/requirements/base.txt', 'packaging/build-macos.sh') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mokuro-manager-macos-dmg
+          path: release/mokuro-manager-arm64.dmg

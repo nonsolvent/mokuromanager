@@ -8,7 +8,7 @@
 <div class="processing" role="radiogroup" aria-label="Processing">
   <span class="label">Processing:</span>
   <div class="options">
-    <button role="radio" aria-checked={app.target === "local"} data-text="Local" title="Run OCR on this computer" onclick={() => app.setTarget("local")}>Local</button>
+    <button role="radio" aria-checked={app.target === "local"} data-text="Local" title="Run OCR locally" onclick={() => app.setTarget("local")}>Local</button>
     <button role="radio" class:connecting aria-checked={app.target === "colab"} data-text="Colab" title="Run OCR on a Google Colab GPU" onclick={() => app.chooseColab()}>Colab</button>
   </div>
   <!-- Always as big as its longest text, and the status floats on top, so nothing moves. -->

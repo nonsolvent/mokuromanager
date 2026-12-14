@@ -597,7 +597,7 @@ class AppState {
     try {
       if (volumes.length === 1) await call("volume.openInReader", { path: volumes[0].path });
       else await call("volume.openManyInReader", { paths: volumes.map((v) => v.path) });
-      this.notify("info", "Confirm the import in your browser, and allow access to this device if it asks. Keep this app open until it finishes.");
+      this.notify("info", "Confirm the import in your browser, and allow local network access if it asks. Keep this app open until it finishes.");
     } catch (e) {
       this.notify("error", (e as Error).message);
     }

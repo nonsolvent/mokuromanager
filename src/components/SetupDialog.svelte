@@ -6,12 +6,12 @@
   let { onclose }: { onclose: () => void } = $props();
 
   const models: { model: Model; name: string; about: string }[] = [
-    { model: "legacy", name: "Best", about: "mokuro with a retrained manga-ocr (CPT-flex). Slower on a CPU." },
-    { model: "fast", name: "Fast", about: "bokuno with PP-OCRv6. Several times faster on a CPU and much smaller, slightly less accurate." },
+    { model: "legacy", name: "Best", about: "Most accurate. Slower on a CPU." },
+    { model: "fast", name: "Fast", about: "Several times faster on a CPU, slightly less accurate." },
   ];
   const machines: { machine: ColabMachine; name: string; about: string }[] = [
     { machine: "gpu", name: "GPU", about: "A free T4 GPU." },
-    { machine: "cpu", name: "CPU", about: "Needs no GPU quota. A free Colab CPU machine has 2 cores." },
+    { machine: "cpu", name: "CPU", about: "Uses no GPU quota." },
   ];
 
   // Sizes: Legacy local and Colab are measured; the Fast env is measured (343 MB); NVIDIA sizes are estimates.
@@ -19,9 +19,9 @@
     const [cpu, gpu] = localParts(app.model);
     const fast = app.model === "fast";
     return [
-      { part: cpu, name: "Local processing", about: `OCR on this computer, works offline. About ${fast ? "350 MB" : "2 GB"}.` },
-      { part: gpu, name: "NVIDIA support", about: fast ? "Uses the NVIDIA GPU. About 1.5 GB more." : "Faster local processing. About 6 GB more." },
-      { part: "colab", name: "Google Colab", about: "OCR on a free Google machine. Needs a Google account. About 100 MB." },
+      { part: cpu, name: "Local processing", about: `Works offline. About ${fast ? "350 MB" : "2 GB"}.` },
+      { part: gpu, name: "NVIDIA support", about: fast ? "About 1.5 GB more." : "About 6 GB more." },
+      { part: "colab", name: "Google Colab", about: "Needs a Google account. About 100 MB." },
     ];
   });
 
@@ -39,10 +39,7 @@
     action(value);
   };
 
-  // Pages at once: uncapped. Measured: about 390 MB per page in progress (sample pages); more pages than
-  // the CPU has threads only adds switching between them.
-  const MB_PER_PAGE = 400;
-  const memoryGb = $derived(((app.fastWorkers * MB_PER_PAGE) / 1000).toFixed(1));
+  // Pages at once: uncapped. More pages than the CPU has threads only adds switching between them, so that warns.
 
   const working = $derived(app.setup.working);
   const progress = $derived(app.setupProgress);
@@ -96,14 +93,8 @@
           placeholder={String(app.defaultFastWorkers)} value={app.fastWorkersCustom ?? ""}
           onchange={(e) => { touched = true; const v = e.currentTarget.value.trim(); app.setFastWorkersCustom(v === "" ? null : Number(v)); e.currentTarget.value = app.fastWorkersCustom === null ? "" : String(app.fastWorkersCustom); }} />
       </div>
-      <p class="muted small">
-        On the CPU this uses more of its cores; with an NVIDIA GPU, the CPU prepares some pages while the GPU reads others.
-        Empty field: {app.defaultFastWorkers}, half of this CPU's {app.physicalCores} cores.
-        Each page in progress runs its own copy of the model{app.fastWorkers > 1 ? `: about ${memoryGb} GB of memory for ${app.fastWorkers}` : ", about 0.4 GB of memory"},
-        and with NVIDIA also some GPU memory (not yet tested on a GPU).
-      </p>
       {#if app.fastMulti && app.fastWorkers > app.logicalCores}
-        <p class="warn small">This CPU has {app.logicalCores} threads. More pages at once than that is usually slower, not faster.</p>
+        <p class="warn small">More than {app.logicalCores} is slower.</p>
       {/if}
     {/if}
   </div>
@@ -113,7 +104,6 @@
       <input type="checkbox" checked={app.autoGenerate} onchange={(e) => { touched = true; app.setAutoGenerate(e.currentTarget.checked); }} />
       Generate new imports automatically
     </label>
-    <p class="muted small">Imported volumes without a .mokuro are queued right away, with the model and Local or Colab choice of that moment.</p>
   </div>
 
   {#if !app.managed}
@@ -127,8 +117,8 @@
       </div>
     {/if}
     {#if nothingYet}
-      <p class="muted">Choose how to run OCR. You can already import and read without it.</p>
-      <button class="btn primary all" disabled={!!working} onclick={() => { touched = true; app.installEverything(); }}>Set up everything for this computer</button>
+      <p class="muted">Choose how to run OCR.</p>
+      <button class="btn primary all" disabled={!!working} onclick={() => { touched = true; app.installEverything(); }}>Set up everything</button>
     {/if}
     <ul>
       {#each rows.filter((r) => !r.part.toLowerCase().includes("nvidia") || app.setup.parts[r.part]) as { part, name, about: text } (part)}
@@ -154,10 +144,8 @@
                 <p class="muted small">{machines.find((m) => m.machine === app.colabMachine)?.about}</p>
                 <label class="check small">
                   <input type="checkbox" checked={app.colabMulti} onchange={(e) => { touched = true; app.setColabMulti(e.currentTarget.checked); }} />
-                  Read several pages at once: one per CPU of the Colab machine (usually 2)
+                  Read several pages at once
                 </label>
-              {:else}
-                <p class="muted small">The Best model runs on a free T4 GPU.</p>
               {/if}
             </div>
           {/if}
@@ -174,7 +162,7 @@
         <button class="btn" onclick={() => app.chooseLibrary()}>Change</button>
       </li>
     </ul>
-    <p class="muted small">Changing the library folder doesn't move your manga. Move it yourself first, then choose the new place.</p>
+    <p class="muted small">Changing it doesn't move your manga.</p>
   {/if}
   <p class="muted small version">mokuro manager {version}</p>
 
@@ -189,7 +177,6 @@
   .model { margin-top: 4px; display: grid; gap: 6px; }
   .model-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .auto { margin-top: 14px; display: grid; gap: 4px; }
-  .auto p { margin: 0; }
   .choice { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
   .choice button { min-height: 28px; padding: 0 12px; border-radius: 5px; color: var(--ink-2); font-weight: 500; }
   /* Reserves the width of the bold text, which the selected option has, so nothing moves. */

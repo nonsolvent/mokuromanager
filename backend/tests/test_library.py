@@ -400,3 +400,71 @@ def test_renaming_a_title_refuses_taken_names_volumes_and_bad_names(tmp_path):
         library.rename_title(manga / "A", manga, "a/b")
     assert library.rename_title(manga / "A", manga, "A") == []
     assert (manga / "A/Vol1").is_dir() and (manga / "B/Vol1").is_dir()
+
+
+# ---- the scan keeps folder listings while a folder is unchanged
+
+def _age(root: Path) -> None:
+    """Folders older than a few seconds, so the scan keeps their listings (it doesn't for fresh ones)."""
+    import os
+    old = 1_600_000_000
+    for folder in [root, *[p for p in root.rglob("*") if p.is_dir()]]:
+        os.utime(folder, (old, old))
+
+
+def _page(folder: Path, name: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (4, 6), "white").save(folder / name)
+
+
+def _by_path(manga: Path) -> dict:
+    return {Path(v["path"]).relative_to(manga).as_posix(): v for v in library.scan(manga)}
+
+
+def test_the_scan_sees_every_change_to_folders_it_kept(tmp_path):
+    manga = tmp_path / "manga"
+    _page(manga / "T" / "V1", "002.png")
+    _page(manga / "T" / "V1", "010.png")
+    _page(manga / "Solo", "1.jpg")
+    _age(manga)
+    first = _by_path(manga)
+    assert set(first) == {"T/V1", "Solo"}
+    assert first["T/V1"]["cover"].endswith("002.png") and first["T/V1"]["pages"] == 2
+    assert library._listings, "aged folders are kept"
+    assert _by_path(manga) == first
+
+    # A finished volume: .mokuro and .html appear beside it.
+    (manga / "T" / "V1.mokuro").write_text("{}")
+    (manga / "T" / "V1.html").write_text("")
+    v1 = _by_path(manga)["T/V1"]
+    assert v1["hasMokuro"] and v1["hasHtml"]
+
+    # A page before the old cover, and saved OCR pages.
+    _age(manga)
+    _page(manga / "T" / "V1", "001.png")
+    (manga / "T" / "_ocr_bokuno" / "V1").mkdir(parents=True)
+    v1 = _by_path(manga)["T/V1"]
+    assert v1["cover"].endswith("001.png") and v1["pages"] == 3 and v1["hasOcrPages"]
+
+    # Renamed, then moved to single volumes.
+    _age(manga)
+    (manga / "T" / "V1").rename(manga / "T" / "V2")
+    assert set(_by_path(manga)) == {"T/V2", "Solo"}
+    _age(manga)
+    (manga / "T" / "V2").rename(manga / "V2")
+    after = _by_path(manga)
+    assert set(after) == {"V2", "Solo"} and after["V2"]["title"] is None
+
+    # A volume removed, and the last image of another.
+    _age(manga)
+    import shutil
+    shutil.rmtree(manga / "V2")
+    (manga / "Solo" / "1.jpg").unlink()
+    assert _by_path(manga) == {}
+
+
+def test_the_scan_does_not_keep_folders_changed_just_now(tmp_path):
+    manga = tmp_path / "manga"
+    _page(manga / "V", "1.png")
+    library.scan(manga)
+    assert str(manga / "V") not in library._listings

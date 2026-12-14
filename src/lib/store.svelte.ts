@@ -613,8 +613,8 @@ class AppState {
   async moveVolume(volume: Volume, name: string, title: string | null, overwrite = false): Promise<Conflict | null> {
     const result = await call("library.move", { path: volume.path, name, title, overwrite });
     if (result.conflict) return result.conflict;
-    this.movedTo(volume, result.path);
-    await this.refresh();
+    this.movedTo(volume, result.path, title);
+    void this.refresh();
     return null;
   }
 
@@ -635,25 +635,27 @@ class AppState {
         const volume = moving[i];
         if (result.conflict) conflicts.push({ volume, conflict: result.conflict });
         else if (result.error) this.notify("error", `Not moved: ${volume.name}: ${result.error}`);
-        else if (result.path) this.movedTo(volume, result.path);
+        else if (result.path) this.movedTo(volume, result.path, title);
       });
     } catch (e) {
       this.notify("error", (e as Error).message);
     }
-    await this.refresh();
+    void this.refresh();
     return conflicts;
   }
 
-  /** Keeps a moved volume's thumbnail and drops its old job entry, so nothing blinks after the refresh. */
-  private movedTo(volume: Volume, path: string) {
+  /** Shows a moved volume in its new place at once (the library refresh that follows runs in the background),
+   *  keeps its thumbnail and drops its old job entry, so nothing blinks. */
+  private movedTo(volume: Volume, path: string, title: string | null) {
     this.jobs = this.jobs.filter((j) => j.path !== volume.path);
-    if (volume.cover.startsWith(volume.path)) {
-      const cover = path + volume.cover.slice(volume.path.length);
-      if (this.thumbs[volume.cover]) {
-        this.thumbs[cover] = this.thumbs[volume.cover];
-        this.requestedThumbs.add(cover);
-      }
+    const cover = volume.cover.startsWith(volume.path) ? path + volume.cover.slice(volume.path.length) : volume.cover;
+    if (cover !== volume.cover && this.thumbs[volume.cover]) {
+      this.thumbs[cover] = this.thumbs[volume.cover];
+      this.requestedThumbs.add(cover);
     }
+    const name = path.split(/[\\/]/).pop() ?? volume.name;
+    const moved = { ...volume, path, cover, name, title };
+    this.volumes = this.volumes.map((v) => (v.path === volume.path ? moved : v));
   }
 
   /** Rename a title folder with all its volumes. Throws with the reason when refused. */
@@ -661,16 +663,16 @@ class AppState {
     const moved: { from: string; to: string }[] = await call("library.renameTitle", { title, name });
     for (const { from, to } of moved) {
       const volume = this.volumes.find((v) => v.path === from);
-      if (volume) this.movedTo(volume, to);
+      if (volume) this.movedTo(volume, to, name);
     }
-    await this.refresh();
+    void this.refresh();
   }
 
   /** Rename volumes of one title together (numbering). Throws with the reason when refused. */
   async renameMany(renames: { volume: Volume; name: string }[]) {
     const paths: string[] = await call("library.renameMany", { renames: renames.map((r) => ({ path: r.volume.path, name: r.name })) });
-    renames.forEach((r, i) => this.movedTo(r.volume, paths[i]));
-    await this.refresh();
+    renames.forEach((r, i) => this.movedTo(r.volume, paths[i], r.volume.title));
+    void this.refresh();
   }
 
   async exclude(volume: Volume) {

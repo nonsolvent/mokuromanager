@@ -161,6 +161,7 @@ Wide: title, switch beside it, buttons at the right edge. Narrower: the switch d
 - Tested: the sample pages through the manager on the owner's CPU (same boxes as mokuro 0.2.2, all text right, ~20 s with model load). Untested: real volumes (owner tests), NVIDIA, Colab, Mac, Windows, CPT-flex's own CUDA graph path (not used: the fork prepares crops in its helper processes).
 
 ## Performance notes
+- Library scan (`library.scan`, after every rename, move and job): folder listings are kept while a folder's mtime is unchanged (`_listings`; folders changed in the last 2 s are not kept, for FAT/exFAT time steps). 300 generated volumes of 200 pages: 1.1 s → 20 ms. The UI moves the volume on the shelf at once and refreshes in the background (`movedTo`).
 - `HF_HUB_OFFLINE=1` is set when models are cached, skipping network checks.
 - Owner's machine: Ryzen 5675U 6c/12t, 7 GB RAM, no NVIDIA GPU. Must work on CPU. Parallel workers are unlikely to fit in RAM.
 - The old manga-ocr batching measurements (`CPU_BATCH_SIZE`, 82 s → 65 s on 12 pages) no longer apply: the fork batches by itself. The fork with CPT-flex is not timed against mokuro 0.2.2 yet.

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -31,27 +32,85 @@ def html_path(folder: Path) -> Path:
     return folder.parent / f"{folder.name}.html"
 
 
+class _Listing:
+    """What the scan needs from one folder: its subfolders, its files, and its cover and page count."""
+    __slots__ = ("mtime", "dirs", "files", "cover", "pages")
+
+    def __init__(self, mtime: int, dirs: set[str], files: set[str], cover: str | None, pages: int):
+        self.mtime, self.dirs, self.files, self.cover, self.pages = mtime, dirs, files, cover, pages
+
+
+# Folder path -> its listing, kept while the folder's modification time stays the same. Adding,
+# removing or renaming anything in a folder changes that time, so a rescan reads only the folders
+# that changed. Reading every page name and sorting them for the cover took ~3.5 ms per volume,
+# and the app rescans after each rename or move (1.1 s for 300 volumes, ~10 ms with this).
+_listings: dict[str, _Listing] = {}
+# Some file systems (FAT, exFAT) keep times in steps of up to 2 s: a folder changed that recently
+# might change again within the same time, so it isn't kept.
+_SETTLED_NS = 2_000_000_000
+
+
+def _listing(folder: str) -> _Listing | None:
+    try:
+        mtime = os.stat(folder).st_mtime_ns
+    except OSError:
+        _listings.pop(folder, None)
+        return None
+    cached = _listings.get(folder)
+    if cached and cached.mtime == mtime:
+        return cached
+    dirs: set[str] = set()
+    files: set[str] = set()
+    images: list[str] = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):  # as os.walk: symlinked folders aren't entered
+                        dirs.add(entry.name)
+                    elif entry.is_file():
+                        files.add(entry.name)
+                        if os.path.splitext(entry.name)[1].lower() in COVER_EXTS:
+                            images.append(entry.name)
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    cover = natsorted(images, alg=ns.IGNORECASE)[0] if images else None
+    pages = sum(os.path.splitext(name)[1].lower() in PAGE_EXTS for name in images)
+    listing = _Listing(mtime, dirs, files, cover, pages)
+    if time.time_ns() - mtime > _SETTLED_NS:
+        _listings[folder] = listing
+    else:
+        _listings.pop(folder, None)
+    return listing
+
+
 def describe_volume(folder: Path, manga_dir: Path) -> dict | None:
     """A volume is any folder directly holding at least one image."""
-    images = [
-        item
-        for item in folder.iterdir()
-        if item.is_file() and item.suffix.lower() in COVER_EXTS
-    ]
-    if not images:
+    own = _listing(str(folder))
+    if not own or not own.cover:
         return None
-    cover = natsorted(images, key=lambda p: p.name, alg=ns.IGNORECASE)[0]
+    parent = _listing(str(folder.parent))
+    beside = parent.files if parent else set()
     standalone = folder.parent == manga_dir
+
+    def has_pages(cache: str) -> bool:
+        if not parent or cache not in parent.dirs:
+            return False
+        pages = _listing(str(folder.parent / cache))
+        return bool(pages and folder.name in pages.dirs)
+
     return {
         "path": str(folder),
         "name": folder.name,
         "title": None if standalone else folder.parent.name,
-        "cover": str(cover),
-        "pages": sum(p.suffix.lower() in PAGE_EXTS for p in images),
-        "hasMokuro": mokuro_path(folder).exists(),
-        "hasHtml": html_path(folder).exists(),
+        "cover": str(folder / own.cover),
+        "pages": own.pages,
+        "hasMokuro": f"{folder.name}.mokuro" in beside,
+        "hasHtml": f"{folder.name}.html" in beside,
         # Saved OCR pages, also of a volume that was cancelled halfway.
-        "hasOcrPages": any((folder.parent / cache / folder.name).is_dir() for cache in CACHE_DIRS),
+        "hasOcrPages": any(has_pages(cache) for cache in CACHE_DIRS),
     }
 
 
@@ -59,12 +118,16 @@ def scan(manga_dir: Path) -> list[dict]:
     if not manga_dir.is_dir():
         return []
     volumes = []
-    for root, dirs, _ in os.walk(manga_dir):
+    todo = [str(manga_dir)]
+    while todo:
+        root = todo.pop()
+        listing = _listing(root)
+        if not listing:
+            continue
         # The page caches hold one file per page and never a volume: walking them doubled the time.
-        dirs[:] = [d for d in dirs if d not in CACHE_DIRS]
-        folder = Path(root)
-        if folder != manga_dir:
-            volume = describe_volume(folder, manga_dir)
+        todo.extend(os.path.join(root, d) for d in listing.dirs if d not in CACHE_DIRS)
+        if root != str(manga_dir) and listing.cover:
+            volume = describe_volume(Path(root), manga_dir)
             if volume:
                 volumes.append(volume)
     return natsorted(volumes, key=lambda v: (v["title"] or v["name"], v["name"]), alg=ns.IGNORECASE)

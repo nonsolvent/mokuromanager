@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Callable
 
 from .colab import Cancelled, Colab, ColabError
-from .library import drop_other_caches, finish_bokuno_volume, mokuro_path
+from . import pages
+from .library import drop_pages, finish_bokuno_volume, mokuro_path
 from .models import fast_model_ready, models_ready
 from .processes import kill_tree, new_group
 
@@ -218,7 +219,7 @@ class OcrService:
                 self._finish_crashed(job, f"{type(e).__name__}: {e}")
             if job.state == "done":
                 try:
-                    drop_other_caches(Path(job.path), job.engine)
+                    drop_pages(Path(job.path))
                 except OSError:
                     traceback.print_exc()  # only leftovers; the volume itself is finished
             self._publish(job)
@@ -313,7 +314,7 @@ class OcrService:
             return
         with self.log_path.open("ab") as log:
             result = subprocess.run(
-                [sys.executable, "-m", "mokuro_backend.finish", job.path],
+                [sys.executable, "-m", "mokuro_backend.finish", job.path, str(pages.folder(Path(job.path), "legacy"))],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             )
         with self.condition:
@@ -330,7 +331,8 @@ class OcrService:
             if self.worker is None or self.worker.poll() is not None:
                 self.worker = self._start_worker(job.engine, job.workers)
                 self.worker_engine, self.worker_workers = job.engine, job.workers
-            self.worker.stdin.write(json.dumps({"path": job.path}) + "\n")
+            pages_dir = str(pages.folder(Path(job.path), job.engine))
+            self.worker.stdin.write(json.dumps({"path": job.path, "pages": pages_dir}) + "\n")
             self.worker.stdin.flush()
             with self.condition:
                 if self.cancelling == job.path:

@@ -216,7 +216,8 @@ def test_files_written_without_torch_match_mokuros(tmp_path):
         for image in ("1.png", "10.png", "2.png", "sub/1.png"):
             Image.new("RGB", (60, 80)).save(volume / image)
             (cache / image).with_suffix(".json").write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
-        subprocess.run([sys.executable, "-c", code, str(volume)], cwd=BACKEND, check=True, capture_output=True)
+        # finish.py gets the pages folder from the manager (pages.py); the fork alone keeps it beside the volume.
+        subprocess.run([sys.executable, "-c", code, str(volume), str(cache)], cwd=BACKEND, check=True, capture_output=True)
         data = json.loads((volume.parent / "巻 1.mokuro").read_text())
         assert data.pop("title_uuid")
         uuid = data.pop("volume_uuid")

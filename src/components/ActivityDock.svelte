@@ -1,10 +1,24 @@
 <script lang="ts">
-  import { app, isActive, type Job } from "../lib/store.svelte";
+  import { app, isActive, type Export, type Job } from "../lib/store.svelte";
   import ColabLog from "./ColabLog.svelte";
   import Icon from "./Icon.svelte";
 
   let collapsed = $state(false);
-  const activeCount = $derived(app.jobs.filter(isActive).length);
+  const activeCount = $derived(app.jobs.filter(isActive).length + app.exports.filter((e) => e.state === "running").length);
+  const entries = $derived(app.jobs.length + app.exports.length);
+
+  function megabytes(bytes: number) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+  }
+
+  function exportDetail(entry: Export) {
+    switch (entry.state) {
+      case "running": return entry.total ? `${megabytes(entry.done)} of ${megabytes(entry.total)}` : "Starting";
+      case "done": return `Saved as ${entry.file}`;
+      case "cancelled": return "Cancelled";
+      case "failed": return `Failed: ${entry.error}`;
+    }
+  }
 
   function duration(seconds: number) {
     if (seconds < 60) return "under a minute";
@@ -40,12 +54,12 @@
   }
 </script>
 
-{#if app.jobs.length || app.modelProgress}
+{#if entries || app.modelProgress}
   <aside class="dock" aria-label="Activity">
     <div class="top">
       <button class="head" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
         <strong>Activity</strong>
-        <span class="muted small">{activeCount ? `${activeCount} in progress` : `${app.jobs.length} finished`}</span>
+        <span class="muted small">{activeCount ? `${activeCount} in progress` : `${entries} finished`}</span>
         <span class="chevron" class:up={collapsed}><Icon name="chevron" size={16} /></span>
       </button>
       {#if activeCount > 1}
@@ -91,6 +105,22 @@
           <div class="bar"><i style:width="{job.toUpload ? (job.uploaded / job.toUpload) * 100 : 0}%"></i></div>
         {:else if isActive(job) && job.state !== "queued"}
           <div class="bar indeterminate"><i></i></div>
+        {/if}
+      </div>
+    {/each}
+    {#each app.exports as entry (entry.id)}
+      <div class="job">
+        <div class="row">
+          <span class="name truncate" title="Export {entry.name}">Export {entry.name}</span>
+          {#if entry.state === "running"}
+            <button class="icon-btn" aria-label="Cancel export of {entry.name}" title="Cancel" onclick={() => app.cancelExport(entry)}><Icon name="stop" size={16} /></button>
+          {:else}
+            <button class="icon-btn" aria-label="Dismiss export of {entry.name}" title="Dismiss" onclick={() => app.dismissExport(entry)}><Icon name="x" size={16} /></button>
+          {/if}
+        </div>
+        <div class="small truncate" class:muted={entry.state !== "failed"} class:failed={entry.state === "failed"} title={exportDetail(entry)} aria-live="polite">{exportDetail(entry)}</div>
+        {#if entry.state === "running"}
+          <div class="bar" class:indeterminate={!entry.total}><i style:width={entry.total ? `${(entry.done / entry.total) * 100}%` : undefined}></i></div>
         {/if}
       </div>
     {/each}

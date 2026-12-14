@@ -3,7 +3,8 @@ With --html, writes only the .html, from an existing .mokuro.
 
 Our mokuro fork's own code does the writing: its package, file handling and viewer
 import no torch (the base environment has none). test_installer.py checks that.
-Run as its own process: `python -m mokuro_backend.finish [--html] <volume folder>`.
+Run as its own process: `python -m mokuro_backend.finish [--html] <volume folder> [<pages folder>]`
+(the pages folder: where the manager keeps the volume's finished pages, see pages.py).
 """
 from __future__ import annotations
 
@@ -41,6 +42,9 @@ def main() -> None:
     from mokuro.mokuro_generator import MokuroGenerator
     from mokuro.volume import VolumeCollection
 
+    from . import pages
+
+    pages.point_mokuro(lambda _folder: sys.argv[2])
     collection = VolumeCollection()
     collection.add_path_in(Path(sys.argv[1]))
     for title in collection.titles.values():

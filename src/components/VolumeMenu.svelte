@@ -75,6 +75,7 @@
     <button role="menuitem" disabled={!readable} title={readable < volumes.length ? "Only volumes with a .mokuro" : undefined} onclick={() => run(() => app.openInReader(volumes))}>
       <Icon name="external" />Open in Mokuro Reader{readable ? ` (${readable})` : ""}
     </button>
+    <button role="menuitem" onclick={() => run(() => app.exportMany(volumes))}><Icon name="zip" />Export ZIP ({volumes.length})</button>
     <hr />
     <button role="menuitem" disabled={!idle} onclick={() => run(() => onrenametitle(volumes))}><Icon name="folder" />Rename title…</button>
     <button role="menuitem" disabled={!oneTitle || idle < volumes.length} title={!oneTitle ? "Select volumes of one title" : idle < volumes.length ? "Cancel OCR first" : undefined} onclick={() => run(() => onnumber(volumes))}><Icon name="hash" />Number volumes…</button>

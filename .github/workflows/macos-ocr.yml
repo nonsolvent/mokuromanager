@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ocr:
+    # "[no model test]" in the commit message skips it (owner: only the tests a change needs).
+    if: ${{ !contains(github.event.head_commit.message, '[no model test]') }}
     runs-on: macos-15  # Apple Silicon
     timeout-minutes: 45
     steps:

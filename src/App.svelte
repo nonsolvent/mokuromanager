@@ -392,9 +392,6 @@
         <button class="icon-btn" aria-label="Dismiss" onclick={() => app.dismissNotice(notice.id)}><Icon name="x" size={16} /></button>
       </div>
     {/each}
-    {#if app.exporting}
-      <div class="notice info"><span>Exporting {app.exporting}…</span></div>
-    {/if}
   </div>
 {/if}
 

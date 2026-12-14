@@ -38,6 +38,16 @@ export function mockTransport(): Transport {
   });
   const calls: string[] = [];
   const parts = new Set<string>();
+  const cancelledExports = new Set<string>();
+  /** Progress for about three seconds, as a real export of that size sends it. */
+  const fakeExport = async (id: string, total: number) => {
+    for (let step = 0; step <= 30; step++) {
+      if (cancelledExports.has(id)) return { cancelled: true };
+      event("export.progress", { id, done: (total * step) / 30, total });
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { cancelled: false };
+  };
   (window as any).__mockCalls = calls;
   const scenario = new URLSearchParams(location.search).get("scenario");
   let signedIn = scenario === "colab" || scenario?.startsWith("installed");
@@ -100,7 +110,9 @@ export function mockTransport(): Transport {
         return { from, to: v.path };
       });
     },
-    "volume.export": ({ path, savePath }) => { calls.push(`export ${path} -> ${savePath}`); },
+    "volume.export": ({ path, savePath, exportId }) => { calls.push(`export ${path} -> ${savePath}`); return fakeExport(exportId, 120e6); },
+    "library.exportMany": ({ paths, savePath, exportId }) => { calls.push(`export ${paths.length} -> ${savePath}`); return fakeExport(exportId, paths.length * 120e6); },
+    "export.cancel": ({ exportId }) => { cancelledExports.add(exportId); },
     "library.move": ({ path, name, title }) => {
       const v = volumes.find((v) => v.path === path)!;
       const target = `/manga/${title ?? ""}/${name}`;

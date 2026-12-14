@@ -26,7 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .layout import MACOS
-from .library import COVER_EXTS
+import json
+
+from .library import CACHE_DIRS, COVER_EXTS, EXPORT_MARKER
 
 IMPORTS_SUBDIR = "imports"
 FINISHED_EXTS = {".mokuro", ".html"}
@@ -147,6 +149,25 @@ def group_noparent_files(filelist, manga_dir, errors, skipped):
     return dest_path
 
 
+def read_bundle(folder: Path, errors: list[str]) -> list[tuple[Path, str]]:
+    """An extracted ZIP made by library.export_many: (volume folder, its library path) for each listed
+    volume. Owner's approval: such a ZIP goes back exactly where it was, not by the rules above."""
+    try:
+        listed = json.loads((folder / EXPORT_MARKER).read_text(encoding="utf-8"))["volumes"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        errors.append(f"Could not read the volume list in {folder.name}: {e}")
+        return []
+    found = []
+    for rel in listed:
+        parts = Path(str(rel)).parts if isinstance(rel, str) else ()
+        safe = len(parts) in (1, 2) and not any(p in ("", ".", "..") or p in CACHE_DIRS or "\\" in p for p in parts)
+        if not safe or Path(str(rel)).is_absolute() or not (folder / rel).is_dir():
+            errors.append(f"Skipped {rel!r} from {folder.name}: not a volume in it")
+            continue
+        found.append((folder / rel, "/".join(parts)))
+    return found
+
+
 def _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
     return (
         [(d, True, True) for d in single_volume_temp]
@@ -173,7 +194,7 @@ def place_finished_output(folders, manga_dir, errors):
         files = [f for f in my_dir.iterdir() if f.is_file() and is_finished_output(f)]
         loose = [f for f in files if not (my_dir / f.stem).is_dir()]
         # A single .mokuro among the images belongs to them.
-        inside = len({f.stem for f in loose if f.suffix.lower() == ".mokuro"}) == 1 and any(
+        inside = len({f.stem for f in loose if f.suffix.lower() == ".mokuro"}) == 1 and dest_dir.is_dir() and any(
             f.is_file() and f.suffix.lower() in COVER_EXTS for f in dest_dir.iterdir()
         )
         for file in files:
@@ -192,9 +213,31 @@ def place_finished_output(folders, manga_dir, errors):
                 errors.append(f"Could not add {file.name}: {e}")
 
 
+def place_bundled(bundled, manga_dir, errors, keep=()):
+    """Each volume of an exported ZIP at its own library path, with its .mokuro (and .html, if any) beside it."""
+    for my_dir, rel in bundled:
+        dest = manga_dir / rel
+        if dest in keep:
+            continue
+        try:
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True)
+            for file in my_dir.iterdir():
+                if file.is_file():
+                    shutil.move(file, dest / file.name)
+            for ext in sorted(FINISHED_EXTS):
+                output = my_dir.parent / f"{my_dir.name}{ext}"
+                if output.is_file():
+                    shutil.move(output, dest.parent / output.name)
+        except Exception as e:
+            errors.append(f"Could not add {rel}: {e}")
+
+
 def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped, keep=()):
     """keep: library folders that stay as they are ("Keep existing"); what would go there is left out."""
     extracted = []
+    made = []
     for my_dir, is_shallow, is_temp in _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
         dest_path = destination(my_dir, is_shallow, manga_dir)
         if dest_path in keep:
@@ -212,6 +255,7 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
                 continue
         try:
             dest_path.mkdir(parents=True, exist_ok=True)
+            made.append(dest_path)
         except Exception as e:
             errors.append(f"Could not create {dest_path}: {e}")
             continue
@@ -232,6 +276,14 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
                 except Exception as e:
                     errors.append(f"Could not add {file.name}: {e}")
     place_finished_output(extracted, manga_dir, errors)
+    # A folder that only held folders, like the root folder of S.zip (S/V/...), got a library folder
+    # (manga/S/S) and nothing to put in it. Deepest first, so a parent emptied that way goes too.
+    for folder in sorted(set(made), key=lambda p: len(p.parts), reverse=True):
+        try:
+            if folder != manga_dir and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        except OSError:
+            pass
 
 
 @dataclass
@@ -245,13 +297,19 @@ class PreparedImport:
     single_volume_temp: list[Path]
     errors: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    # From ZIPs made by Export ZIP of several volumes: (extracted volume folder, its library path).
+    bundled: list[tuple[Path, str]] = field(default_factory=list)
+
+    def _destinations(self):
+        for my_dir, is_shallow, is_temp in _all_dirs(self.dir_list, self.dir_list_temp, self.single_volume, self.single_volume_temp):
+            yield my_dir, destination(my_dir, is_shallow, self.manga_dir), is_temp
+        for my_dir, rel in self.bundled:
+            yield my_dir, self.manga_dir / rel, True
 
     def conflicts(self) -> list[dict]:
         """Existing library folders this import would replace, with what they hold."""
         found: dict[Path, dict] = {}
-        dirs = _all_dirs(self.dir_list, self.dir_list_temp, self.single_volume, self.single_volume_temp)
-        for my_dir, is_shallow, is_temp in dirs:
-            dest = destination(my_dir, is_shallow, self.manga_dir)
+        for my_dir, dest, is_temp in self._destinations():
             if dest in found or not dest.is_dir():
                 continue
             if not is_temp and _would_destroy_source(my_dir, dest):
@@ -281,6 +339,7 @@ class PreparedImport:
                 self.skipped,
                 keep,
             )
+            place_bundled(self.bundled, self.manga_dir, self.errors, keep)
             if self.skipped:
                 self.errors.append(skip_message(self.skipped))
         finally:
@@ -321,7 +380,10 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
             skipped.append(file.name)
             file.unlink()
         extract_zip(zip_list, temp_dir, errors)
-        dir_list_temp, _, _, single_volume_temp = sort_file_type(list(temp_dir.iterdir()))
+        extracted = list(temp_dir.iterdir())
+        bundles = [d for d in extracted if (d / EXPORT_MARKER).is_file()]
+        bundled = [volume for bundle in bundles for volume in read_bundle(bundle, errors)]
+        dir_list_temp, _, _, single_volume_temp = sort_file_type([d for d in extracted if d not in bundles])
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -336,4 +398,5 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
         single_volume_temp=single_volume_temp,
         errors=errors,
         skipped=skipped,
+        bundled=bundled,
     )

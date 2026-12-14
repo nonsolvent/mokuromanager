@@ -33,6 +33,19 @@ export interface Setup {
   parts: Partial<Record<Part, { installed: boolean; outdated: boolean; gpu?: string | null; problem?: string | null }>>;
 }
 
+export interface Export {
+  id: string;
+  /** The volume, or "N volumes". */
+  name: string;
+  /** The ZIP's file name. */
+  file: string;
+  /** Bytes written so far, and in all. */
+  done: number;
+  total: number;
+  state: "running" | "done" | "failed" | "cancelled";
+  error?: string;
+}
+
 export interface Job {
   path: string;
   name: string;
@@ -136,7 +149,8 @@ class AppState {
   modelsReady = $state(true);
   modelProgress = $state<{ done: number; total: number } | null>(null);
   device = $state<string | null>(null);
-  exporting = $state<string | null>(null);
+  /** Exports, shown in the Activity panel with their progress. */
+  exports = $state<Export[]>([]);
 
   private requestedThumbs = new Set<string>();
   private lastPageAt = new Map<string, number>();
@@ -174,6 +188,10 @@ class AppState {
     on("colab.alive", () => (this.colabAliveAt = Date.now()));
     on("colab.problem", ({ text }) => this.notify("error", text));
     on("models.progress", (progress) => (this.modelProgress = progress));
+    on("export.progress", ({ id, done, total }) => {
+      const entry = this.exports.find((e) => e.id === id);
+      if (entry && entry.state === "running") Object.assign(entry, { done, total });
+    });
 
     if (!(await connect((message) => (this.fatal = message)))) return;
 
@@ -713,18 +731,37 @@ class AppState {
     await this.refresh();
   }
 
+  /** Several volumes in one ZIP, each in its own folder as in the library; another mokuro manager imports it as it was. */
+  async exportMany(volumes: Volume[]) {
+    const savePath = await pickSavePath(`mokuro manager - ${volumes.length} volumes`);
+    if (savePath) await this.runExport(`${volumes.length} volumes`, savePath, "library.exportMany", { paths: volumes.map((v) => v.path) });
+  }
+
   async exportZip(volume: Volume) {
     const savePath = await pickSavePath(volume.name);
-    if (!savePath) return;
-    this.exporting = volume.name;
+    if (savePath) await this.runExport(volume.name, savePath, "volume.export", { path: volume.path });
+  }
+
+  private async runExport(name: string, savePath: string, method: string, params: Record<string, unknown>) {
+    const id = crypto.randomUUID();
+    this.exports.push({ id, name, file: savePath.split(/[\\/]/).pop() ?? savePath, done: 0, total: 0, state: "running" });
+    const entry = () => this.exports.find((e) => e.id === id);
     try {
-      await call("volume.export", { path: volume.path, savePath });
-      this.notify("info", `Exported ${volume.name}`);
-    } catch (e) {
-      this.notify("error", `Export failed: ${(e as Error).message}`);
-    } finally {
-      this.exporting = null;
+      const result = await call<{ cancelled: boolean }>(method, { ...params, savePath, exportId: id });
+      const e = entry();
+      if (e) e.state = result?.cancelled ? "cancelled" : "done";
+    } catch (err) {
+      const e = entry();
+      if (e) Object.assign(e, { state: "failed", error: (err as Error).message });
     }
+  }
+
+  async cancelExport(entry: Export) {
+    await call("export.cancel", { exportId: entry.id });
+  }
+
+  dismissExport(entry: Export) {
+    this.exports = this.exports.filter((e) => e.id !== entry.id);
   }
 }
 

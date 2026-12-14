@@ -14,7 +14,7 @@ Point it at raw manga and it turns each volume into a book you can read with sel
 - **OCR**: generate it for one volume, a selection, or every volume without it (Generate all). Jobs queue, can be cancelled, and continue where they stopped. New imports can be processed automatically.
 - **Read**: opens the volume in your browser: the original pages with selectable Japanese text over them. Works on a phone too (pinch to zoom).
 - **Open in Mokuro Reader**: sends one volume, or several of any titles at once, to [reader.mokuro.app](https://reader.mokuro.app), which keeps its own library and reading progress. Confirm the import there, and allow access to this device if the browser asks. The volumes go directly from the app to your browser, so keep the app open until the import finishes.
-- **Organize**: select volumes as in a file explorer (Ctrl/Shift+click, drag a rectangle). Rename volumes, give the selected volumes a title (an existing one joins that series), number a title's volumes, export a ZIP, remove OCR, or remove a volume from the library.
+- **Organize**: select volumes as in a file explorer (Ctrl/Shift+click, drag a rectangle). Rename volumes, give the selected volumes a title (an existing one joins that series), number a title's volumes, export a ZIP (several selected volumes go in one ZIP that another mokuro manager imports with the same titles), remove OCR, or remove a volume from the library.
 
 ![A volume in the library and its actions](photos/photo2.png)
 
@@ -91,7 +91,7 @@ OCR worker, one at a time, started on the first job and stopped after 5 idle min
    Fast: fast_worker.py, bokuno (ONNX Runtime)
 ```
 
-Each model has its own Python environment, installed by Setup. Finished pages are saved as they come (`_ocr_cpt/` for Best, `_ocr_bokuno/` for Fast, beside the volumes), which is how a cancelled volume continues.
+Each model has its own Python environment, installed by Setup. Finished pages are saved as they come, in the app's data folder (not in your library), which is how a cancelled volume continues. They are deleted once the volume is done.
 
 ## Development
 

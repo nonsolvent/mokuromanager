@@ -18,6 +18,8 @@ from urllib.parse import quote
 from natsort import natsorted, ns
 from PIL import Image
 
+from . import pages
+
 COVER_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
 # The formats mokuro will OCR (mokuro.volume.Volume.get_img_paths).
 PAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -109,12 +111,13 @@ def describe_volume(folder: Path, manga_dir: Path) -> dict | None:
         "pages": own.pages,
         "hasMokuro": f"{folder.name}.mokuro" in beside,
         "hasHtml": f"{folder.name}.html" in beside,
-        # Saved OCR pages, also of a volume that was cancelled halfway.
-        "hasOcrPages": any(has_pages(cache) for cache in CACHE_DIRS),
+        # Saved OCR pages, also of a volume that was cancelled halfway (_ocr: the original app's).
+        "hasOcrPages": any(has_pages(cache) for cache in CACHE_DIRS) or pages.has_any(folder),
     }
 
 
-def scan(manga_dir: Path) -> list[dict]:
+def scan(manga_dir: Path, old_pages: list[Path] | None = None) -> list[dict]:
+    """old_pages: gets the page folders older versions kept in the library (pages.migrate moves them)."""
     if not manga_dir.is_dir():
         return []
     volumes = []
@@ -126,6 +129,8 @@ def scan(manga_dir: Path) -> list[dict]:
             continue
         # The page caches hold one file per page and never a volume: walking them doubled the time.
         todo.extend(os.path.join(root, d) for d in listing.dirs if d not in CACHE_DIRS)
+        if old_pages is not None:
+            old_pages.extend(Path(root) / d for d in listing.dirs if d in pages.OLD_DIRS)
         if root != str(manga_dir) and listing.cover:
             volume = describe_volume(Path(root), manga_dir)
             if volume:
@@ -178,6 +183,7 @@ def write_bokuno_html(folder: Path) -> None:
 def finish_bokuno_volume(folder: Path) -> None:
     from bokuno import Bokuno
 
+    pages.point_bokuno(lambda volume: pages.folder(volume, "fast"))
     Bokuno().process_volume(folder, html=True)
 
 
@@ -238,21 +244,16 @@ def exclude_volume(folder: Path, manga_dir: Path) -> None:
     html_path(folder).unlink(missing_ok=True)
     for cache in CACHE_DIRS:
         shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+    pages.remove(folder)
 
     _remove_if_empty(folder.parent, manga_dir)
 
 
-# Which page cache each engine resumes from.
-ENGINE_CACHE = {"legacy": "_ocr_cpt", "fast": "_ocr_bokuno"}
-
-
-def drop_other_caches(folder: Path, engine: str) -> None:
-    """After a volume is finished: the pages other models (or mokuro 0.2.2) left half-done are only there
-    to resume, so they go. The finishing model's own pages stay, as mokuro keeps them."""
-    keep = ENGINE_CACHE[engine]
+def drop_pages(folder: Path) -> None:
+    """After a volume is finished: its saved pages, of every model, were only there to resume. The
+    .mokuro holds the text, and Read makes the .html from it. Also any mokuro 0.2.2 left half-done."""
+    pages.remove(folder)
     for cache in CACHE_DIRS:
-        if cache == keep:
-            continue
         shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
         root = folder.parent / cache
         if root.is_dir() and not any(root.iterdir()):
@@ -265,6 +266,7 @@ def remove_ocr(folder: Path, manga_dir: Path) -> None:
     html_path(folder).unlink(missing_ok=True)
     for cache in CACHE_DIRS:
         shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+    pages.remove(folder)
     _remove_if_empty(folder.parent, manga_dir)
 
 
@@ -367,6 +369,7 @@ def move_volume(folder: Path, manga_dir: Path, name: str, title: str | None, ove
     _move_html(folder, target)
     for cache in CACHE_DIRS:
         _move(old_parent / cache / folder.name, parent / cache / name)
+    pages.move(folder, target)
 
     if had_mokuro:
         # mokuro names the series after the folder above the volume: the library folder for single volumes.
@@ -441,6 +444,7 @@ def rename_title(title_dir: Path, manga_dir: Path, name: str) -> list[tuple[Path
         item for item in title_dir.iterdir() if item.is_dir() and item.name not in CACHE_DIRS and _holds_images(item)
     )
     _move(title_dir, target)
+    pages.move(title_dir, target)
     old_title = title_dir.name
     for volume in volumes:
         moved = target / volume.name
@@ -518,16 +522,88 @@ def _title_uuid(parent: Path, volume: Path) -> str | None:
     return None
 
 
-def export_zip(folder: Path, save_path: Path) -> None:
-    source = mokuro_path(folder)
-    if not source.exists():
-        raise FileNotFoundError(f"{source.name} does not exist yet")
+def _zip_date(path: Path) -> tuple:
+    """A file's date as ZIP can hold it: 1980 to 2107. Dates outside, or that can't be read, become the
+    nearest end (1980 for unreadable ones): Windows' localtime fails before 1970, and pages dated 1970 exist."""
+    try:
+        date = tuple(time.localtime(path.stat().st_mtime)[:6])
+    except (OSError, OverflowError, ValueError):
+        return (1980, 1, 1, 0, 0, 0)
+    return max((1980, 1, 1, 0, 0, 0), min(date, (2107, 12, 31, 23, 59, 58)))
+
+
+def zip_add(zf: zipfile.ZipFile, path: Path, arcname: str, compress_type: int | None = None) -> None:
+    """ZipFile.write, but for any date (see _zip_date)."""
+    info = zipfile.ZipInfo(str(arcname).replace(os.sep, "/"), date_time=_zip_date(path))
+    info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+    info.compress_type = zf.compression if compress_type is None else compress_type
+    with path.open("rb") as source, zf.open(info, "w", force_zip64=True) as target:
+        shutil.copyfileobj(source, target, 1024 * 1024)
+
+
+# Marks a ZIP made by export_many. Import puts each volume listed in it back at the same place
+# (file_import.EXPORT_MARKER, owner's approval), instead of the usual rules for ZIPs.
+EXPORT_MARKER = "mokuromanager-export.json"
+
+
+def _progress_of(files: list[Path], progress):
+    """progress(done, total) in bytes, after each file. It may raise to stop the export."""
+    total = sum(f.stat().st_size for f in files)
+    done = 0
+    if progress:
+        progress(0, total)
+
+    def advance(file: Path) -> None:
+        nonlocal done
+        done += file.stat().st_size
+        if progress:
+            progress(done, total)
+
+    return advance
+
+
+def export_many(folders: list[Path], manga_dir: Path, save_path: Path, progress=None) -> None:
+    """Several volumes in one ZIP that another mokuro manager imports as they were: each volume at
+    its library path (<title>/<volume> or <volume>) with its .mokuro beside it, and a list of them.
+    No .html: Read makes it from the .mokuro. Images are stored, not compressed (they don't shrink)."""
+    volumes = []
+    for folder in folders:
+        rel = folder.relative_to(manga_dir)
+        if len(rel.parts) not in (1, 2):
+            raise ValueError(f"{folder.name} is not in a title or directly in the library")
+        volumes.append((folder, rel.as_posix()))
+    contents = [(folder, rel, sorted(f for f in folder.iterdir() if f.is_file())) for folder, rel in volumes]
+    advance = _progress_of([f for _, _, files in contents for f in files], progress)
     temp = save_path.with_name(save_path.name + ".part")
     try:
         with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file in folder.rglob("*"):
-                zf.write(file, arcname=file.relative_to(folder.parent))
-            zf.write(source, arcname=source.name)
+            zf.writestr(EXPORT_MARKER, json.dumps({"app": "mokuro manager", "format": 1, "volumes": [r for _, r in volumes]},
+                                                  ensure_ascii=False, indent=1))
+            for folder, rel, files in contents:
+                for file in files:
+                    stored = file.suffix.lower() in COVER_EXTS
+                    zip_add(zf, file, f"{rel}/{file.name}", zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
+                    advance(file)
+                if mokuro_path(folder).exists():
+                    zip_add(zf, mokuro_path(folder), f"{rel}.mokuro")
+        temp.replace(save_path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def export_zip(folder: Path, save_path: Path, progress=None) -> None:
+    source = mokuro_path(folder)
+    if not source.exists():
+        raise FileNotFoundError(f"{source.name} does not exist yet")
+    files = [f for f in sorted(folder.rglob("*")) if f.is_file()]
+    advance = _progress_of(files, progress)
+    temp = save_path.with_name(save_path.name + ".part")
+    try:
+        with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for file in files:  # a file's path brings its folders
+                zip_add(zf, file, file.relative_to(folder.parent).as_posix())
+                advance(file)
+            zip_add(zf, source, source.name)
         temp.replace(save_path)
     finally:
         temp.unlink(missing_ok=True)

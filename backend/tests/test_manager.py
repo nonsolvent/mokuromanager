@@ -147,6 +147,44 @@ def test_export_needs_a_mokuro_file(client, tmp_path):
     assert "does not exist yet" in response["error"]
 
 
+def test_exporting_several_volumes_and_importing_them_elsewhere(client, tmp_path):
+    from mokuro_backend import file_import
+
+    for rel in ("manga/T/V1", "manga/Solo"):
+        (tmp_path / rel).mkdir(parents=True)
+        (tmp_path / rel / "1.png").write_bytes(b"png")
+    (tmp_path / "manga/T/V1.mokuro").write_text("{}")
+    bundle = tmp_path / "out" / "two.zip"
+    bundle.parent.mkdir()
+    paths = [str(tmp_path / "manga/T/V1"), str(tmp_path / "manga/Solo")]
+    response = client.call("library.exportMany", paths=paths, savePath=str(bundle), exportId="e1")
+    assert response["result"] == {"cancelled": False}
+    progress = [e["data"] for e in client.events if e["event"] == "export.progress"]
+    assert progress and progress[-1]["id"] == "e1" and progress[-1]["done"] == progress[-1]["total"] > 0
+    assert "error" in client.call("library.exportMany", paths=[str(tmp_path / "out")], savePath=str(bundle))
+
+    other = tmp_path / "other"
+    other.mkdir()
+    file_import.prepare_import([bundle], other).apply()
+    assert {p.relative_to(other / "manga").as_posix() for p in (other / "manga").rglob("*") if p.is_file()} == {
+        "T/V1/1.png", "T/V1.mokuro", "Solo/1.png"}
+
+
+def test_listing_the_library_moves_out_the_pages_older_versions_kept_in_it(client, tmp_path):
+    for rel in ("manga/T/Done", "manga/T/Half"):
+        (tmp_path / rel).mkdir(parents=True)
+        (tmp_path / rel / "1.png").write_bytes(b"png")
+    (tmp_path / "manga/T/Done.mokuro").write_text("{}")
+    for rel in ("Done", "Half"):
+        (tmp_path / "manga/T/_ocr_cpt" / rel).mkdir(parents=True)
+        (tmp_path / "manga/T/_ocr_cpt" / rel / "1.json").write_text("{}")
+    volumes = client.call("library.list")["result"]
+    assert [(v["name"], v["hasOcrPages"]) for v in volumes] == [("Done", False), ("Half", True)]
+    assert not (tmp_path / "manga/T/_ocr_cpt").exists()
+    assert [p.relative_to(tmp_path / ".mokuromanager/pages").parts[1:] for p in (tmp_path / ".mokuromanager/pages").rglob("1.json")] == [
+        ("best", "T", "Half", "1.json")]
+
+
 def test_library_stdout_noise_does_not_break_the_protocol(tmp_path):
     code = (
         "import os, sys\n"
@@ -335,7 +373,9 @@ def test_a_fast_model_job_writes_mokuro_and_html_without_touching_mokuros_cache(
             assert len({x for x, _ in quad}) == 2 and len({y for _, y in quad}) == 2
             assert min(quad[2][0] - quad[0][0], quad[2][1] - quad[0][1]) <= 40
         assert (volume.parent / "巻 1.html").is_file()
-        assert (volume.parent / "_ocr_bokuno/巻 1").is_dir() and not (volume.parent / "_ocr").exists()
+        # Pages are kept outside the library while the job runs, and deleted once the volume is done.
+        assert sorted(p.name for p in volume.parent.iterdir()) == ["巻 1", "巻 1.html", "巻 1.mokuro"]
+        assert not list((tmp_path / ".mokuromanager/pages").rglob("*.json"))
         assert any(e["event"] == "system.device" and e["data"]["device"] == "cpu" for e in client.events)
     finally:
         client.process.stdin.close()
@@ -381,8 +421,8 @@ def test_cancelling_a_fast_job_with_pages_at_once_stops_every_page_worker(tmp_pa
     client = Client(tmp_path)
     try:
         assert "error" not in client.call("ocr.enqueue", path=str(volume), target="local", engine="fast", workers=3)
-        cache = volume.parent / "_ocr_bokuno/V"
-        assert wait_until(lambda: cache.is_dir() and len(list(cache.iterdir())) >= 3, 60)
+        saved = lambda: list((tmp_path / ".mokuromanager/pages").glob("*/fast/S/V/*.json"))  # noqa: E731
+        assert wait_until(lambda: len(saved()) >= 3, 60)
         # Pages are saved as they finish, not all at the end (a bug once), so this is mid-volume.
         job = next(j for j in client.call("ocr.jobs")["result"] if j["path"] == str(volume))
         assert job["state"] == "running" and job["done"] < job["total"] == 60, job
@@ -408,7 +448,10 @@ def test_a_legacy_job_reads_with_the_fork_and_redoes_pages_of_other_models(tmp_p
     old = volume.parent / "_ocr/巻 1/001.json"
     old.parent.mkdir(parents=True)
     old.write_text('{"blocks": []}')
-    stale = volume.parent / "_ocr_cpt/巻 1/002.json"
+    from mokuro_backend import pages
+
+    pages.configure(tmp_path / ".mokuromanager", tmp_path / "manga")  # as the manager will
+    stale = pages.folder(volume, "legacy") / "002.json"
     stale.parent.mkdir(parents=True)
     stale.write_text(json.dumps({"blocks": [], "ocr_engine": {"id": "mokuro-cpt", "model_revision": "old"}}))
     client = Client(tmp_path)
@@ -431,6 +474,7 @@ def test_a_legacy_job_reads_with_the_fork_and_redoes_pages_of_other_models(tmp_p
         ]
         assert (volume.parent / "巻 1.html").is_file()
         assert not old.parent.exists()  # mokuro 0.2.2's leftover pages go once the volume is finished
+        assert not stale.parent.exists()  # and its own, kept outside the library while it ran
     finally:
         client.process.stdin.close()
         client.process.wait(timeout=10)

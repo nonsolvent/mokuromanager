@@ -102,6 +102,13 @@ def fake(tmp_path):
     return colab
 
 
+def saved(volume: Path, engine: str = "legacy") -> Path:
+    """Where the manager keeps a volume's finished pages (pages.py), outside the library."""
+    from mokuro_backend import pages
+
+    return pages.folder(volume, engine)
+
+
 @pytest.fixture
 def volume(tmp_path):
     folder = tmp_path / "manga/S/巻 1"
@@ -132,7 +139,7 @@ def test_page_selection_matches_mokuro(volume):
 
 def test_pages_land_in_the_forks_cache_and_finished_ones_are_not_uploaded(fake, volume, monkeypatch):
     monkeypatch.setattr(colab_module, "PART_BYTES", 150)
-    cache = volume.parent / "_ocr_cpt" / volume.name
+    cache = saved(volume)
     cache.mkdir(parents=True)
     kept = {"blocks": ["kept"], "ocr_engine": {"id": "mokuro-cpt", "model_revision": models.LEGACY_REVISION}}
     (cache / "1.json").write_text(json.dumps(kept))
@@ -153,6 +160,7 @@ def test_pages_land_in_the_forks_cache_and_finished_ones_are_not_uploaded(fake, 
     assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*") if p.is_file()) == [
         "1.json", "10.json", "2.json", "extra/1.json",
     ]
+    assert not (volume.parent / "_ocr_cpt").exists()  # nothing in the library
     assert len(list((fake.fake / "remote").glob("mm_*_*.zip"))) == 3
     assert not list(fake.state_dir.glob("upload-*"))
 
@@ -190,6 +198,7 @@ def test_machine_is_stopped_when_the_app_is_killed(fake, volume):
 
     code = (
         "import os, signal, sys; from pathlib import Path; from mokuro_backend.colab import Colab;"
+        "from mokuro_backend import pages; pages.configure(Path(sys.argv[1]), Path(sys.argv[3]).parents[1]);"
         "c = Colab(Path(sys.argv[1]), Path(sys.argv[2])); c.process_volume(Path(sys.argv[3]), *[lambda *a: None] * 3);"
         "os.kill(os.getpid(), signal.SIGKILL)"
     )
@@ -203,7 +212,7 @@ def test_lost_connection_keeps_finished_pages(fake, volume):
     (fake.fake / "mode").write_text("drop")
     with pytest.raises(ColabError, match="Connection was lost"):
         process(fake, volume)
-    assert len(list((volume.parent / "_ocr_cpt").rglob("*.json"))) == 1
+    assert len(list(saved(volume).rglob("*.json"))) == 1
     fake.release(keep=True)  # a broken machine is never kept
     assert fake.calls()[-1] == "stop"
 
@@ -432,11 +441,11 @@ def test_fast_model_on_a_cpu_machine(fake, volume):
     assert {"colab_fast_worker.py", "colab_worker.py", "protocol.py"} <= {p.name for p in remote.iterdir()}
     assert not (remote / "ocr_engine.py").exists()
     assert (fake.fake / "workers").read_text() == "colab_fast_worker.py cpu 1\n"
-    cache = volume.parent / "_ocr_bokuno" / volume.name
+    cache = saved(volume, "fast")
     assert sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*.json")) == [
         "1.json", "10.json", "2.json", "extra/1.json",
     ]
-    assert not (volume.parent / "_ocr_cpt").exists()  # the Legacy model's cache stays untouched
+    assert not saved(volume).exists()  # the Legacy model's pages stay apart
     assert "free CPU machine" in "\n".join(fake.logs())
 
 
@@ -472,7 +481,7 @@ def test_a_job_of_another_kind_gets_a_new_machine_and_the_same_kind_reuses_it(fa
 
 
 def test_fast_resume_only_counts_pages_of_the_same_model(fake, volume):
-    cache = volume.parent / "_ocr_bokuno" / volume.name
+    cache = saved(volume, "fast")
     cache.mkdir(parents=True)
     good = {"blocks": ["kept"], "ocr_engine": {"id": "bokuno", "model_revision": models.FAST_REVISION}}
     (cache / "1.json").write_text(json.dumps(good))
@@ -491,7 +500,7 @@ def test_fast_colab_volume_is_finished_here_from_the_wheel_without_onnx(tmp_path
 
     volume = tmp_path / "manga/S/巻 1"
     volume.mkdir(parents=True)
-    cache = volume.parent / "_ocr_bokuno" / volume.name
+    cache = saved(volume, "fast")
     cache.mkdir(parents=True)
     for name in ("1.png", "2.png"):
         Image.new("RGB", (60, 80)).save(volume / name)
@@ -586,12 +595,12 @@ def test_cancel_all_stops_the_running_job_and_starts_no_other(service, volume, t
     assert all(j["state"] == "cancelled" for j in service.snapshot()) and service.finished == []
 
 
-def test_finishing_a_volume_drops_other_models_leftover_pages(service, volume):
-    for cache in ("_ocr", "_ocr_bokuno"):
-        (volume.parent / cache / volume.name).mkdir(parents=True)
-        (volume.parent / cache / volume.name / "1.json").write_text("{}")
+def test_finishing_a_volume_deletes_every_models_saved_pages(service, volume):
+    for cache in (volume.parent / "_ocr" / volume.name, saved(volume, "fast")):
+        cache.mkdir(parents=True)
+        (cache / "1.json").write_text("{}")
     service.enqueue(volume, "colab")
     wait_for(lambda: service.snapshot()[0]["state"] == "done")
-    assert not (volume.parent / "_ocr").exists() and not (volume.parent / "_ocr_bokuno").exists()
-    assert (volume.parent / "_ocr_cpt" / volume.name).is_dir()
+    assert not (volume.parent / "_ocr").exists() and not saved(volume, "fast").exists() and not saved(volume).exists()
+    assert sorted(p.name for p in volume.parent.iterdir()) == ["巻 1"]  # (the fixture writes no .mokuro)
     service.release_colab()

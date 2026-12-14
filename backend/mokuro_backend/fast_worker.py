@@ -57,9 +57,14 @@ def main() -> None:
         engine = Bokuno(device=device, workers=workers)
     channel.event("ready", device=device)
 
+    from . import pages
+
+    current: dict = {}
+    pages.point_bokuno(lambda _folder: current["pages"])
     while True:
         command = commands.get()
         path = command["path"]
+        current["pages"] = command["pages"]
         try:
             engine.process_volume(
                 path,

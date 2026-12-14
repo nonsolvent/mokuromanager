@@ -1,9 +1,9 @@
 """Runs OCR on a free Google Colab GPU through Google's official `colab` CLI.
 
 The CLI needs Python 3.12, so it has its own environment and is only ever run as
-a subprocess. Colab produces the per-page files: in our mokuro fork's _ocr_cpt cache for the
-Legacy model, in bokuno's _ocr_bokuno for the Fast one. finish.py (Legacy) or bokuno
-(Fast) then builds the .mokuro and .html from them on this computer.
+a subprocess. Colab produces the per-page files, saved where the manager keeps finished pages
+(pages.py), one folder per model. finish.py (Legacy) or bokuno (Fast) then builds the .mokuro
+and .html from them locally.
 
 A machine is set up for one kind of job: (engine, machine), where machine is "gpu" (a T4) or
 "cpu". The Legacy model only runs on the GPU. A job of another kind gets a new machine.
@@ -28,9 +28,9 @@ from typing import Callable
 
 from natsort import natsorted
 
-from . import models
+from . import models, pages
 from .layout import REQUIREMENTS, WINDOWS, env_colab
-from .library import PAGE_EXTS
+from .library import PAGE_EXTS, zip_add
 # On Windows colab.exe is a launcher: killing only it would leave the real CLI running.
 from .processes import kill_tree, new_group
 
@@ -50,7 +50,6 @@ REMOTE_FILES = {
     "fast": ("colab_fast_worker.py", "colab_worker.py", "protocol.py"),
 }
 WORKER = {"legacy": "colab_worker.py", "fast": "colab_fast_worker.py"}
-CACHE_DIR = {"legacy": "_ocr_cpt", "fast": "_ocr_bokuno"}
 
 
 def requirements_for(engine: str, machine: str) -> str:
@@ -163,7 +162,7 @@ def page_paths(folder: Path) -> list[Path]:
 
 
 def cache_path(folder: Path, page: Path, engine: str = "legacy") -> Path:
-    return (folder.parent / CACHE_DIR[engine] / folder.name / page).with_suffix(".json")
+    return (pages.folder(folder, engine) / page).with_suffix(".json")
 
 
 def is_cached(folder: Path, page: Path, engine: str = "legacy") -> bool:
@@ -546,7 +545,7 @@ class Colab:
                 archive = Path(temp) / "part.zip"
                 with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as zf:
                     for key, page in part:
-                        zf.write(folder / page, key + page.suffix.lower())
+                        zip_add(zf, folder / page, key + page.suffix.lower())
                 names.append(f"{job}_{number}.zip")
                 self._upload(archive, names[-1])
             uploaded += len(part)

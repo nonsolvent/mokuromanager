@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import uuid
 import webbrowser
@@ -20,7 +21,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import file_import, library, models
+from . import file_import, library, models, pages
 from .colab import Colab
 from .installer import Installer
 from .layout import WINDOWS, Layout
@@ -38,6 +39,10 @@ def open_page(html: Path) -> None:
         webbrowser.open(html.as_uri())
 
 
+class ExportCancelled(Exception):
+    pass
+
+
 class Manager:
     def __init__(self, layout: Layout, channel: Channel):
         self.layout = layout
@@ -46,6 +51,7 @@ class Manager:
         self.state_dir = layout.data
         self.thumb_dir = self.state_dir / "thumbs"
         self.pending_imports: dict[str, file_import.PreparedImport] = {}
+        self.cancelled_exports: set[str] = set()
         self.import_lock = threading.Lock()
         self.html_lock = threading.Lock()
         self.downloading = threading.Lock()
@@ -53,6 +59,7 @@ class Manager:
         self.thumbs = ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 4), thread_name_prefix="thumb")
         file_import.clean_stale_imports(layout.temp_root)
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        pages.configure(self.state_dir, layout.library)
         self.colab = Colab(self.state_dir, layout.colab_cli, emit=channel.event)
         self.colab.clean_up_after_crash()
         self.ocr = OcrService(
@@ -67,7 +74,7 @@ class Manager:
         self.installer = Installer(layout, channel.event, self.ocr, self.colab)
         self.methods = {
             "system.info": self.system_info,
-            "library.list": lambda: library.scan(self.manga_dir) if self.layout.library_found() else [],
+            "library.list": self.list_library,
             "library.setFolder": self.set_library_folder,
             "library.move": self.move_volume,
             "library.renameMany": self.rename_many,
@@ -98,6 +105,8 @@ class Manager:
             "volume.openInReader": self.open_in_reader,
             "volume.openManyInReader": self.open_many_in_reader,
             "volume.export": self.export_volume,
+            "library.exportMany": self.export_many,
+            "export.cancel": self.cancel_export,
             "volume.exclude": self.exclude_volume,
             "volume.removeOcr": self.remove_ocr,
             "volume.ocrInfo": lambda path: library.ocr_made_by(self.volume(path)),
@@ -110,11 +119,24 @@ class Manager:
             raise FileNotFoundError(f"The library folder was not found: {self.layout.library or 'not chosen yet'}")
         return self.layout.library
 
+    def list_library(self) -> list[dict]:
+        if not self.layout.library_found():
+            return []
+        old: list[Path] = []
+        volumes = library.scan(self.manga_dir, old)
+        if old:  # page folders an older version kept in the library
+            with self.import_lock:
+                busy = {Path(p).resolve() for p in self.ocr.busy_paths()}
+                pages.migrate([d for d in old if not any(b.parent == d.parent for b in busy)])
+            volumes = library.scan(self.manga_dir)
+        return volumes
+
     def set_library_folder(self, path: str) -> None:
         if self.ocr.busy_paths():
             raise ValueError("Wait for the running jobs to finish before changing the library folder.")
         with self.import_lock:
             self.layout.set_library(Path(path))
+            pages.configure(self.state_dir, self.layout.library)
         self.channel.event("library.changed")
 
     def enqueue(
@@ -246,8 +268,36 @@ class Manager:
         """One link for all of them, of any titles: the reader imports every volume it brings."""
         open_link(self.reader.link_many([self.volume(path) for path in paths], self.manga_dir))
 
-    def export_volume(self, path: str, savePath: str) -> None:
-        library.export_zip(self.volume(path), Path(savePath))
+    def export_volume(self, path: str, savePath: str, exportId: str = "") -> dict:
+        return self._export(exportId, lambda progress: library.export_zip(self.volume(path), Path(savePath), progress))
+
+    def export_many(self, paths: list[str], savePath: str, exportId: str = "") -> dict:
+        folders = [self.volume(p).resolve() for p in paths]
+        return self._export(exportId, lambda progress: library.export_many(folders, self.manga_dir.resolve(), Path(savePath), progress))
+
+    def cancel_export(self, exportId: str) -> None:
+        self.cancelled_exports.add(exportId)
+
+    def _export(self, export_id: str, run) -> dict:
+        """Runs an export with "export.progress" events (bytes, at most ~10 a second) for the Activity panel.
+        Cancel stops it after the file being written; the unfinished ZIP is deleted."""
+        last = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            if export_id in self.cancelled_exports:
+                raise ExportCancelled
+            now = time.monotonic()
+            if export_id and (now - last[0] >= 0.1 or done == total):
+                last[0] = now
+                self.channel.event("export.progress", id=export_id, done=done, total=total)
+
+        try:
+            run(progress)
+        except ExportCancelled:
+            return {"cancelled": True}
+        finally:
+            self.cancelled_exports.discard(export_id)
+        return {"cancelled": False}
 
     def move_volume(self, path: str, name: str, title: str | None = None, overwrite: bool = False) -> dict:
         """Rename a volume, or move it to another title. Returns {"path"} or {"conflict"} (see library)."""

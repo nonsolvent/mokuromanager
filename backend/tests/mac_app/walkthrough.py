@@ -432,16 +432,47 @@ def _():
     app.click("Dismiss")
 
 
-@step("Volumes", "Export ZIP", "The Mac save window, then a message that Finished Book was exported.")
+@step("Volumes", "Export ZIP", "The Mac save window, then the export in the Activity panel: saved as Finished Book.zip.")
 def _():
     target = HOME / "mm-export"
     target.mkdir(exist_ok=True)
     menu("Finished Book", "Export ZIP")
     choose(target, caption="The Mac save window")
     until(lambda: (target / "Finished Book.zip").exists(), 15, "No ZIP was saved")
-    app.wait_for("Exported Finished Book")
+    app.wait_for("Saved as Finished Book.zip")
+    app.click("Dismiss export of Finished Book")
     names = zipfile.ZipFile(target / "Finished Book.zip").namelist()
     check("Finished Book.mokuro" in names and "Finished Book/001.png" in names, f"The ZIP holds {names}")
+
+
+@step("Volumes", "Export several volumes and import them again", "The menu of the series Sample Series offers Export ZIP (2). Importing that ZIP asks before replacing, then both volumes are where they were.")
+def _():
+    target = HOME / "mm-export"
+    target.mkdir(exist_ok=True)
+    app.click("Sample Series", right=True)  # the series heading: the menu for all its volumes
+    app.find("Exclude", seconds=5)
+    picture("The menu of a series")
+    app.click("Export ZIP (2)")
+    choose(target, caption="The Mac save window")
+    bundle = target / "mokuro manager - 2 volumes.zip"
+    until(lambda: bundle.exists(), 30, "No ZIP was saved")
+    app.wait_for(f"Saved as {bundle.name}")
+    app.click("Dismiss export of 2 volumes")
+    names = zipfile.ZipFile(bundle).namelist()
+    check("mokuromanager-export.json" in names, f"The ZIP has no list of its volumes: {names[:5]}")
+    check({n.split("/")[1] for n in names if n.startswith("Sample Series/") and n.count("/") == 2} == {"巻 1", "巻 2"}, f"The ZIP holds {names[:8]}")
+    marker = MANGA / "Sample Series/巻 1/marker.txt"
+    marker.write_text("old")
+    pick(bundle)
+    app.click("Process files")
+    app.wait_for("Some of this is already in your library")
+    picture("The question")
+    app.click("Replace")
+    until(lambda: not marker.exists(), 30, "'Replace' did not replace the volume")
+    app.wait_gone("Ready to import")
+    volumes = sorted(p.name for p in (MANGA / "Sample Series").iterdir() if p.is_dir())
+    check(volumes == ["巻 1", "巻 2"], f"Sample Series now holds {volumes}")
+    check(not (MANGA / bundle.stem).exists(), "The ZIP was imported as a new title")
 
 
 @step("Volumes", "Exclude", "The app asks first. The script keeps the volume once, then removes it from the library.")
@@ -538,18 +569,21 @@ def _():
 
 @step("Local OCR", "Quit during OCR, then continue", "After reopening, Long Volume continues where it stopped and becomes Ready.")
 def _():
-    cache = MANGA / "_ocr_cpt/Long Volume"  # the fork's page cache
-    before = len(list(cache.glob("*.json")))
+    # Finished pages are kept outside the library while a volume isn't done (pages.py).
+    saved = lambda: list((DATA / "pages").glob("*/best/Long Volume/*.json"))  # noqa: E731
+    before = len(saved())
     menu("Long Volume", "Generate mokuro")
-    until(lambda: len(list(cache.glob("*.json"))) >= before + 2, 120, "OCR did not continue")
+    until(lambda: len(saved()) >= before + 2, 120, "OCR did not continue")
     quit_app()
-    kept = len(list(cache.glob("*.json")))
+    kept = len(saved())
     check(kept >= before + 2, "Finished pages were lost")
+    check(not any(MANGA.rglob("_ocr*")), "Pages were saved in the library")
     launch()
     picture("After reopening")
     menu("Long Volume", "Generate mokuro")
     app.wait_for(f"Finished {LONG_PAGES} pages", 480)
     check((MANGA / "Long Volume.mokuro").exists() and (MANGA / "Long Volume.html").exists(), "The results are missing")
+    check(not saved(), "The pages of the finished volume were kept")
 
 
 # ---------------------------------------------------------------- Colab

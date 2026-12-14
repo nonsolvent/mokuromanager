@@ -287,17 +287,72 @@ def test_info_tells_which_model_made_the_text(tmp_path):
         assert library.ocr_made_by(folder) == expected
 
 
-def test_a_finished_volume_keeps_only_its_own_models_pages(tmp_path):
+def test_a_finished_volume_keeps_no_saved_pages(tmp_path, page_store):
     manga = tmp_path / "manga"
     folder = volume_with_output(manga, "S/A")
     volume_with_output(manga, "S/B")
-    library.drop_other_caches(folder, "fast")
-    assert [c for c in library.CACHE_DIRS if (manga / "S" / c / "A").exists()] == ["_ocr_bokuno"]
+    stored = save_pages(folder, "fast")
+    library.drop_pages(folder)
+    assert not any((manga / "S" / c / "A").exists() for c in library.CACHE_DIRS) and not stored.exists()
     assert all((manga / "S" / c / "B").exists() for c in library.CACHE_DIRS)  # other volumes untouched
+    assert not (tmp_path / "data/pages").exists() or not list((tmp_path / "data/pages").rglob("*"))
 
-    lone = volume_with_output(manga, "Lone")
-    library.drop_other_caches(lone, "legacy")
-    assert sorted(p.name for p in manga.iterdir() if p.name.startswith("_ocr")) == ["_ocr_cpt"]
+
+def save_pages(volume: Path, engine: str) -> Path:
+    from mokuro_backend import pages
+
+    folder = pages.folder(volume, engine)
+    folder.mkdir(parents=True)
+    (folder / "1.json").write_text("{}")
+    return folder
+
+
+def stored_volumes(tmp_path: Path) -> set[str]:
+    """Volumes with saved pages, as <model>/<library path>."""
+    root = next((tmp_path / "data/pages").iterdir(), None)
+    return {p.parent.relative_to(root).as_posix() for p in root.rglob("1.json")} if root else set()
+
+
+def test_saved_pages_are_kept_outside_the_library_and_follow_their_volume(tmp_path):
+    manga = tmp_path / "manga"
+    for rel in ("S/A", "S/B", "Lone"):
+        png(manga / rel / "1.png")
+    for rel in ("S/A", "S/B", "Lone"):
+        save_pages(manga / rel, "legacy")
+    save_pages(manga / "S/A", "fast")
+    assert [v["hasOcrPages"] for v in library.scan(manga)] == [True, True, True]
+    assert stored_volumes(tmp_path) == {"best/S/A", "best/S/B", "best/Lone", "fast/S/A"}
+    assert tree(manga) == {"S/A/1.png", "S/B/1.png", "Lone/1.png"}  # the library holds only volumes
+
+    library.move_volume(manga / "S/A", manga, "A2", "T")
+    assert stored_volumes(tmp_path) == {"best/T/A2", "best/S/B", "best/Lone", "fast/T/A2"}
+    library.move_volume(manga / "Lone", manga, "Lone", "T")
+    library.rename_title(manga / "T", manga, "U")
+    assert stored_volumes(tmp_path) == {"best/U/A2", "best/U/Lone", "best/S/B", "fast/U/A2"}
+    library.remove_ocr(manga / "U/A2", manga)
+    library.exclude_volume(manga / "S/B", manga)
+    assert stored_volumes(tmp_path) == {"best/U/Lone"}
+    assert [(v["name"], v["hasOcrPages"]) for v in library.scan(manga)] == [("A2", False), ("Lone", True)]
+
+
+def test_pages_older_versions_kept_in_the_library_move_out_or_go(tmp_path):
+    from mokuro_backend import pages
+
+    manga = tmp_path / "manga"
+    for rel in ("S/Done", "S/Half", "Lone"):
+        png(manga / rel / "1.png")
+    (manga / "S/Done.mokuro").write_text("{}")
+    for cache, rel in (("S/_ocr_cpt", "Done"), ("S/_ocr_cpt", "Half"), ("S/_ocr_bokuno", "Half"),
+                       ("S/_ocr_cpt", "Gone"), ("_ocr_bokuno", "Lone"), ("S/_ocr", "Half")):
+        (manga / cache / rel).mkdir(parents=True)
+        (manga / cache / rel / "1.json").write_text("{}")
+    old: list[Path] = []
+    library.scan(manga, old)
+    assert sorted(p.relative_to(manga).as_posix() for p in old) == ["S/_ocr_bokuno", "S/_ocr_cpt", "_ocr_bokuno"]
+    pages.migrate(old)
+    assert stored_volumes(tmp_path) == {"best/S/Half", "fast/S/Half", "fast/Lone"}
+    # Only mokuro 0.2.2's _ocr (the original app's) stays where it was.
+    assert tree(manga) == {"S/Done/1.png", "S/Done.mokuro", "S/Half/1.png", "Lone/1.png", "S/_ocr/Half/1.json"}
 
 
 @pytest.mark.parametrize("viewer", ["mokuro", "bokuno"])
@@ -468,3 +523,16 @@ def test_the_scan_does_not_keep_folders_changed_just_now(tmp_path):
     _page(manga / "V", "1.png")
     library.scan(manga)
     assert str(manga / "V") not in library._listings
+
+
+def test_swapping_names_keeps_each_volumes_saved_pages(tmp_path):
+    from mokuro_backend import pages
+
+    manga = tmp_path / "manga"
+    for name in ("Volume 1", "Volume 2"):
+        png(manga / "S" / name / "1.png")
+        (save_pages(manga / "S" / name, "fast") / "1.json").write_text(name)
+    library.rename_many(manga, [(manga / "S/Volume 1", "Volume 2"), (manga / "S/Volume 2", "Volume 1")])
+    assert (pages.folder(manga / "S/Volume 2", "fast") / "1.json").read_text() == "Volume 1"
+    assert (pages.folder(manga / "S/Volume 1", "fast") / "1.json").read_text() == "Volume 2"
+    assert stored_volumes(tmp_path) == {"fast/S/Volume 1", "fast/S/Volume 2"}

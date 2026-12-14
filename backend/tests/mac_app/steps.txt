@@ -1,1 +1,15 @@
 # Titles of the walkthrough's steps to run, one per line. Steps they need are added. Nothing here means all.
+Process the dropped folder
+Import a ZIP, a RAR and a folder together
+Import something that is already there
+Import a ZIP that already has OCR
+Export ZIP
+Export several volumes and import them again
+Exclude
+Set up local processing
+Run one volume and queue another
+Cancel the running volume
+Quit during OCR, then continue
+Process a volume on Colab
+No free machine
+Change the library folder and back

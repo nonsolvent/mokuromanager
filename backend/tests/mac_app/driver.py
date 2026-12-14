@@ -122,7 +122,7 @@ class App:
                 raise NotFound(f"'{name}'" + (f" beside '{near}'" if near else "") + " is not on the screen")
             time.sleep(0.5)
 
-    def click(self, name: str, near: str | None = None, roles=CLICKABLE, seconds: float = 10) -> None:
+    def click(self, name: str, near: str | None = None, roles=CLICKABLE, seconds: float = 10, right: bool = False) -> None:
         self.activate()
         node = self.find(name, near, roles, seconds)
         if not node.enabled:
@@ -130,7 +130,7 @@ class App:
         AXUIElementPerformAction(node.element, "AXScrollToVisible")
         time.sleep(0.2)
         node = self.find(name, near, roles, seconds)  # it may have moved
-        click(*node.center, name)
+        (right_click if right else click)(*node.center, name)
         time.sleep(0.5)
 
     def problems(self) -> set[str]:
@@ -197,13 +197,23 @@ def use_bigger_screen() -> tuple[float, float]:
     return screen_size()
 
 
-def _mouse(kind, x: float, y: float) -> None:
-    event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), Quartz.kCGMouseButtonLeft)
+def _mouse(kind, x: float, y: float, button=Quartz.kCGMouseButtonLeft) -> None:
+    event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
     # No keys held. A mouse event takes the current modifier state, and after key("q", "command")
     # Command stayed set, so the next click was a Cmd+click (adds to the selection, opens no menu).
     Quartz.CGEventSetFlags(event, 0)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+
+
+def right_click(x: float, y: float, what: str) -> None:
+    if before_click:
+        before_click(f"Right click {what}", (x, y), None)
+    _mouse(Quartz.kCGEventMouseMoved, x, y)
+    time.sleep(0.15)
+    _mouse(Quartz.kCGEventRightMouseDown, x, y, Quartz.kCGMouseButtonRight)
+    time.sleep(0.08)
+    _mouse(Quartz.kCGEventRightMouseUp, x, y, Quartz.kCGMouseButtonRight)
 
 
 def click(x: float, y: float, what: str) -> None:

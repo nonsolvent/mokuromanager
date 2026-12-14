@@ -56,6 +56,9 @@ def main() -> None:
     channel.event("ready", device=device)
 
     current: dict = {}
+    from . import pages
+
+    pages.point_mokuro(lambda _folder: current["pages"])
     generator = ProgressGenerator(
         force_cpu=MACOS and not use_mps,
         on_status=lambda status: channel.event("status", path=current["path"], status=status),
@@ -65,7 +68,7 @@ def main() -> None:
     while True:
         command = commands.get()
         path = command["path"]
-        current["path"] = path
+        current["path"], current["pages"] = path, command["pages"]
         try:
             collection = VolumeCollection()
             collection.add_path_in(Path(path))

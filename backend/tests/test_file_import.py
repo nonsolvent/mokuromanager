@@ -277,3 +277,146 @@ def test_replace_is_still_the_default(tmp_path):
     write(tmp_path / "in/A/1.png", "new")
     do_import([tmp_path / "in/A"], tmp_path)
     assert (tmp_path / "manga/A/1.png").read_text() == "new"
+
+
+# ---- Export ZIP of several volumes, and importing it again (owner's approval for the marked-ZIP rule)
+
+def _library(root: Path) -> Path:
+    from PIL import Image
+    manga = root / "manga"
+    for rel in ("Alpha/Vol 1", "Alpha/Vol 2", "Beta/巻 1", "Solo"):
+        (manga / rel).mkdir(parents=True)
+        for name in ("001.png", "002.png"):
+            Image.new("RGB", (4, 6), "white").save(manga / rel / name)
+    (manga / "Alpha" / "Vol 1.mokuro").write_text('{"title": "Alpha"}', encoding="utf-8")
+    (manga / "Alpha" / "Vol 1.html").write_text("<html>", encoding="utf-8")
+    (manga / "Solo.mokuro").write_text('{"title": "manga"}', encoding="utf-8")
+    return manga
+
+
+def _tree(manga: Path) -> list[str]:
+    return sorted(p.relative_to(manga).as_posix() + ("/" if p.is_dir() else "") for p in manga.rglob("*"))
+
+
+def test_an_exported_selection_imports_exactly_where_it_was(tmp_path):
+    source = _library(tmp_path / "a")
+    picked = [source / "Alpha" / "Vol 1", source / "Beta" / "巻 1", source / "Solo"]
+    bundle = tmp_path / "My export.zip"
+    library.export_many(picked, source, bundle)
+    with zipfile.ZipFile(bundle) as zf:
+        names = set(zf.namelist())
+    assert library.EXPORT_MARKER in names and "Alpha/Vol 1.mokuro" in names and "Solo.mokuro" in names
+    assert not any(n.endswith(".html") for n in names) and not any(n.startswith("Alpha/Vol 2") for n in names)
+
+    target = tmp_path / "b"
+    target.mkdir()
+    prepared = file_import.prepare_import([bundle], target)
+    assert prepared.conflicts() == []
+    assert prepared.apply() == []
+    assert _tree(target / "manga") == [
+        "Alpha/", "Alpha/Vol 1.mokuro", "Alpha/Vol 1/", "Alpha/Vol 1/001.png", "Alpha/Vol 1/002.png",
+        "Beta/", "Beta/巻 1/", "Beta/巻 1/001.png", "Beta/巻 1/002.png",
+        "Solo.mokuro", "Solo/", "Solo/001.png", "Solo/002.png",
+    ]
+    assert (target / "manga" / "Alpha" / "Vol 1.mokuro").read_text(encoding="utf-8") == '{"title": "Alpha"}'
+    assert not (target / "temp" / "imports").exists() or not any((target / "temp" / "imports").iterdir())
+
+
+def test_an_exported_selection_asks_before_replacing_and_can_keep_existing(tmp_path):
+    source = _library(tmp_path / "a")
+    bundle = tmp_path / "export.zip"
+    library.export_many([source / "Alpha" / "Vol 1", source / "Solo"], source, bundle)
+    target = _library(tmp_path / "b")
+    (target / "Solo" / "mine.png").write_bytes(b"x")
+
+    prepared = file_import.prepare_import([bundle], tmp_path / "b")
+    assert sorted(c["name"] for c in prepared.conflicts()) == ["Alpha/Vol 1", "Solo"]
+    prepared.apply(keep_existing=True)
+    assert (target / "Solo" / "mine.png").exists()
+
+    prepared = file_import.prepare_import([bundle], tmp_path / "b")
+    prepared.apply()
+    assert not (target / "Solo" / "mine.png").exists() and (target / "Solo" / "001.png").exists()
+
+
+def test_a_tampered_volume_list_places_nothing_outside_the_library(tmp_path):
+    bundle = make_zip(tmp_path / "evil.zip", {
+        library.EXPORT_MARKER: '{"volumes": ["../outside", "/abs", "A/B/C", "_ocr_cpt/x", "Fine"]}',
+        "../outside/1.png": "x", "A/B/C/1.png": "x", "Fine/1.png": "x",
+    })
+    (tmp_path / "lib").mkdir()
+    prepared = file_import.prepare_import([bundle], tmp_path / "lib")
+    assert [rel for _, rel in prepared.bundled] == ["Fine"]
+    assert len(prepared.errors) == 4
+    prepared.apply()
+    assert (tmp_path / "lib" / "manga" / "Fine" / "1.png").exists()
+    assert not (tmp_path / "outside").exists() and not (tmp_path / "lib" / "outside").exists()
+
+
+def test_exporting_a_volume_outside_the_two_shapes_is_refused(tmp_path):
+    manga = tmp_path / "manga"
+    (manga / "A" / "B" / "C").mkdir(parents=True)
+    with pytest.raises(ValueError):
+        library.export_many([manga / "A" / "B" / "C"], manga, tmp_path / "x.zip")
+    assert not (tmp_path / "x.zip").exists()
+
+
+def test_pages_dated_before_1980_can_be_exported(tmp_path):
+    import os
+
+    source = _library(tmp_path / "a")
+    for page in (source / "Alpha/Vol 1").iterdir():
+        os.utime(page, (0, 0))  # 1970, as some archive tools leave it; ZIP starts at 1980
+    library.export_many([source / "Alpha/Vol 1"], source, tmp_path / "many.zip")
+    library.export_zip(source / "Alpha/Vol 1", tmp_path / "one.zip")
+    with zipfile.ZipFile(tmp_path / "many.zip") as zf:
+        assert zf.getinfo("Alpha/Vol 1/001.png").date_time[0] == 1980
+
+
+def test_any_date_can_be_zipped_even_where_it_cannot_be_read(tmp_path, monkeypatch):
+    import os
+    import time
+
+    files = []
+    for name, date in (("old", -2**31), ("zero", 0), ("now", time.time()), ("far", 1e11)):
+        path = tmp_path / f"{name}.png"
+        path.write_bytes(name.encode())
+        try:
+            os.utime(path, (date, date))
+        except (OSError, OverflowError):
+            pass
+        files.append(path)
+    real = time.localtime
+
+    def like_windows(seconds=None):  # Windows' localtime fails before 1970
+        if seconds is not None and seconds < 0:
+            raise OSError(22, "Invalid argument")
+        return real(seconds)
+
+    monkeypatch.setattr(time, "localtime", like_windows)
+    with zipfile.ZipFile(tmp_path / "out.zip", "w") as zf:
+        for path in files:
+            library.zip_add(zf, path, path.name)
+    with zipfile.ZipFile(tmp_path / "out.zip") as zf:
+        assert all(zf.read(p.name) == p.read_bytes() for p in files)
+        years = {p.stem: zf.getinfo(p.name).date_time[0] for p in files}
+    assert years["old"] == years["zero"] == 1980 and 1980 < years["now"] < 2107 and years["far"] == 2107
+
+
+def test_an_export_reports_its_progress_and_can_be_stopped(tmp_path):
+    source = _library(tmp_path / "a")
+    seen = []
+    library.export_many([source / "Alpha/Vol 1", source / "Solo"], source, tmp_path / "x.zip", lambda d, t: seen.append((d, t)))
+    total = seen[-1][1]
+    assert seen[0] == (0, total) and seen[-1] == (total, total) and len(seen) == 5  # start, then each page
+    assert [d for d, _ in seen] == sorted(d for d, _ in seen)
+
+    class Stop(Exception):
+        pass
+
+    def stop_midway(done, total):
+        if done:
+            raise Stop
+    with pytest.raises(Stop):
+        library.export_zip(source / "Alpha/Vol 1", tmp_path / "y.zip", stop_midway)
+    assert not (tmp_path / "y.zip").exists() and not (tmp_path / "y.zip.part").exists()

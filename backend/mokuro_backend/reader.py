@@ -27,7 +27,7 @@ from typing import BinaryIO
 from urllib.parse import quote, urlencode, urlsplit
 
 from .layout import MACOS
-from .library import PAGE_EXTS, mokuro_path
+from .library import PAGE_EXTS, mokuro_path, zip_add
 
 READER = "https://reader.mokuro.app"
 
@@ -55,10 +55,10 @@ def open_link(link: str) -> None:
 def write_cbz(folder: Path, out: BinaryIO) -> None:
     """The images mokuro lists in the .mokuro, at the same relative paths."""
     # Stored, not deflated: images don't shrink, and the reader is waiting.
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
         for page in sorted(folder.rglob("*")):
             if page.is_file() and page.suffix.lower() in PAGE_EXTS:
-                zf.write(page, arcname=page.relative_to(folder))
+                zip_add(zf, page, page.relative_to(folder).as_posix())
 
 
 def title_of(folder: Path, standalone: bool) -> str:
@@ -68,7 +68,7 @@ def title_of(folder: Path, standalone: bool) -> str:
 def write_bundle(volumes: list[tuple[Path, bool]], out: BinaryIO) -> None:
     """Several volumes in one archive, each with its .mokuro (see the module)."""
     used: set[str] = set()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, strict_timestamps=False) as zf:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
         for folder, standalone in volumes:
             base = folder.name if standalone else f"{folder.parent.name} - {folder.name}"
             unique, n = base, 2
@@ -78,7 +78,7 @@ def write_bundle(volumes: list[tuple[Path, bool]], out: BinaryIO) -> None:
             base = unique
             for page in sorted(folder.rglob("*")):
                 if page.is_file() and page.suffix.lower() in PAGE_EXTS:
-                    zf.write(page, arcname=f"{base}/{page.relative_to(folder).as_posix()}")
+                    zip_add(zf, page, f"{base}/{page.relative_to(folder).as_posix()}")
             zf.writestr(f"{base}.mokuro", mokuro_data(folder, standalone))
 
 

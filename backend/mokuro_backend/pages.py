@@ -62,7 +62,7 @@ def remove(volume: Path, engines=MODELS) -> None:
         return
     for engine in engines:
         path = folder(volume, engine)
-        shutil.rmtree(path, ignore_errors=True)
+        _remove(path)
         _prune(path.parent, _root.parent)
 
 
@@ -73,7 +73,7 @@ def move(old: Path, new: Path) -> None:
     for engine in MODELS:
         source, target = _root / MODELS[engine] / _relative_new(old), _root / MODELS[engine] / _relative_new(new)
         if source.exists() and source != target:
-            shutil.rmtree(target, ignore_errors=True)
+            _remove(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(source, target)
             _prune(source.parent, _root.parent)
@@ -109,13 +109,19 @@ def migrate(old_dirs: list[Path]) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(item, target)
             elif item.is_dir():
-                shutil.rmtree(item, ignore_errors=True)
+                _remove(item)
             else:
                 item.unlink(missing_ok=True)
         try:
             cache.rmdir()
         except OSError:
             pass
+
+
+def _remove(path: Path) -> None:
+    from .library import remove_tree
+
+    remove_tree(path, ignore_errors=True)
 
 
 def point_mokuro(get) -> None:

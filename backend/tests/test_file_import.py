@@ -420,3 +420,25 @@ def test_an_export_reports_its_progress_and_can_be_stopped(tmp_path):
     with pytest.raises(Stop):
         library.export_zip(source / "Alpha/Vol 1", tmp_path / "y.zip", stop_midway)
     assert not (tmp_path / "y.zip").exists() and not (tmp_path / "y.zip.part").exists()
+
+
+def test_read_only_sources_give_writable_library_files_that_can_be_replaced(tmp_path):
+    import stat
+
+    source = tmp_path / "in/Disc Volume"
+    source.mkdir(parents=True)
+    write(source / "1.png")
+    (source / "1.png").chmod(0o444)  # as from a disc, or a RAR that keeps the flag
+    do_import([source], tmp_path)
+    placed = tmp_path / "manga/Disc Volume/1.png"
+    assert placed.stat().st_mode & stat.S_IWRITE
+
+    # Libraries that already hold read-only files and folders: Replace and Exclude still delete them.
+    placed.chmod(0o444)
+    (tmp_path / "manga/Disc Volume/sub").mkdir()
+    write(tmp_path / "manga/Disc Volume/sub/2.png")
+    (tmp_path / "manga/Disc Volume/sub").chmod(0o555)
+    do_import([source], tmp_path)
+    assert not (tmp_path / "manga/Disc Volume/sub").exists()
+    library.exclude_volume(tmp_path / "manga/Disc Volume", tmp_path / "manga")
+    assert not (tmp_path / "manga/Disc Volume").exists()

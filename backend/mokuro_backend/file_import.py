@@ -28,7 +28,7 @@ from pathlib import Path
 from .layout import MACOS
 import json
 
-from .library import CACHE_DIRS, COVER_EXTS, EXPORT_MARKER
+from .library import CACHE_DIRS, COVER_EXTS, EXPORT_MARKER, remove_file, remove_tree, writable
 
 IMPORTS_SUBDIR = "imports"
 FINISHED_EXTS = {".mokuro", ".html"}
@@ -81,13 +81,13 @@ def extract_zip(zip_list, temp_dir, errors):
 
 def unpack_with_macos(file, rar, extract_path):
     """macOS's own tool often can't give single files out of a RAR, which is how rarfile asks for them."""
-    shutil.rmtree(extract_path)
+    remove_tree(extract_path)
     extract_path.mkdir()
     result = subprocess.run(["/usr/bin/bsdtar", "-xf", file, "-C", extract_path], stdin=subprocess.DEVNULL, capture_output=True)
     wanted = {i.filename: i.file_size for i in rar.infolist() if i.is_file()}
     complete = all((extract_path / n).is_file() and (extract_path / n).stat().st_size == size for n, size in wanted.items())
     if result.returncode != 0 or not complete:
-        shutil.rmtree(extract_path)  # half a volume would look like a whole one
+        remove_tree(extract_path)  # half a volume would look like a whole one
         raise ValueError(
             "macOS can't read this kind of RAR by itself. Install unar from Homebrew, or unpack the file yourself and import the folder"
         )
@@ -144,6 +144,7 @@ def group_noparent_files(filelist, manga_dir, errors, skipped):
     for file in filelist:
         try:
             shutil.copy2(file, dest_path / file.name)
+            writable(dest_path / file.name)
         except Exception as e:
             errors.append(f"Could not copy {file.name}: {e}")
     return dest_path
@@ -209,6 +210,7 @@ def place_finished_output(folders, manga_dir, errors):
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(file, target)
+                writable(target)
             except Exception as e:
                 errors.append(f"Could not add {file.name}: {e}")
 
@@ -221,11 +223,12 @@ def place_bundled(bundled, manga_dir, errors, keep=()):
             continue
         try:
             if dest.exists():
-                shutil.rmtree(dest)
+                remove_tree(dest)
             dest.mkdir(parents=True)
             for file in my_dir.iterdir():
                 if file.is_file():
                     shutil.move(file, dest / file.name)
+                    writable(dest / file.name)
             for ext in sorted(FINISHED_EXTS):
                 output = my_dir.parent / f"{my_dir.name}{ext}"
                 if output.is_file():
@@ -249,7 +252,7 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
 
         if dest_path.exists():
             try:
-                shutil.rmtree(dest_path)
+                remove_tree(dest_path)
             except Exception as e:
                 errors.append(f"Could not replace {dest_path}: {e}")
                 continue
@@ -271,8 +274,10 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
                 try:
                     if is_temp:
                         shutil.move(file, dest_path / file.name)
+                        writable(dest_path / file.name)
                     else:
                         shutil.copy2(file, dest_path / file.name)
+                        writable(dest_path / file.name)
                 except Exception as e:
                     errors.append(f"Could not add {file.name}: {e}")
     place_finished_output(extracted, manga_dir, errors)
@@ -347,7 +352,7 @@ class PreparedImport:
         return self.errors
 
     def discard(self) -> None:
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        remove_tree(self.temp_dir, ignore_errors=True)
 
 
 def imports_root(root: Path) -> Path:
@@ -355,7 +360,7 @@ def imports_root(root: Path) -> Path:
 
 
 def clean_stale_imports(root: Path) -> None:
-    shutil.rmtree(imports_root(root), ignore_errors=True)
+    remove_tree(imports_root(root), ignore_errors=True)
 
 
 def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None = None) -> PreparedImport:
@@ -378,14 +383,14 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
         extract_rar(rar_list, temp_dir, errors)
         for file in [p for p in temp_dir.rglob("*") if p.is_file() and is_finished_output(p)]:
             skipped.append(file.name)
-            file.unlink()
+            remove_file(file)
         extract_zip(zip_list, temp_dir, errors)
         extracted = list(temp_dir.iterdir())
         bundles = [d for d in extracted if (d / EXPORT_MARKER).is_file()]
         bundled = [volume for bundle in bundles for volume in read_bundle(bundle, errors)]
         dir_list_temp, _, _, single_volume_temp = sort_file_type([d for d in extracted if d not in bundles])
     except Exception:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        remove_tree(temp_dir, ignore_errors=True)
         raise
 
     return PreparedImport(

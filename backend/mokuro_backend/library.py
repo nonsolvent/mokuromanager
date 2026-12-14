@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 import zipfile
@@ -19,6 +20,40 @@ from natsort import natsorted, ns
 from PIL import Image
 
 from . import pages
+
+
+# Read-only files reach a library: from a disc, from RAR or 7-Zip archives that keep the flag. Windows
+# refuses to delete them ("Access is denied"), so deleting clears the flag, and imports never bring it.
+def writable(path: Path) -> None:
+    mode = path.stat().st_mode
+    if not mode & stat.S_IWRITE:
+        os.chmod(path, stat.S_IMODE(mode) | stat.S_IWRITE)
+
+
+def _clear_and_retry(func, path, _info) -> None:
+    # Windows: the file's own read-only flag. Elsewhere: the folder it's in.
+    for target in (os.path.dirname(path), path):
+        try:
+            os.chmod(target, stat.S_IMODE(os.stat(target).st_mode) | stat.S_IWRITE | stat.S_IEXEC * os.path.isdir(target))
+        except OSError:
+            pass
+    func(path)
+
+
+def remove_tree(path: Path, ignore_errors: bool = False) -> None:
+    try:
+        shutil.rmtree(path, onerror=_clear_and_retry)
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
+def remove_file(path: Path, missing_ok: bool = False) -> None:
+    try:
+        path.unlink(missing_ok=missing_ok)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink(missing_ok=missing_ok)
 
 COVER_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
 # The formats mokuro will OCR (mokuro.volume.Volume.get_img_paths).
@@ -234,16 +269,16 @@ def exclude_volume(folder: Path, manga_dir: Path) -> None:
     for item in folder.iterdir():
         if item.is_dir():
             if item.name not in children and not (item.name in CACHE_DIRS and children):
-                shutil.rmtree(item)
+                remove_tree(item)
         elif not (item.stem in children and item.suffix.lower() in (".mokuro", ".html")):
-            item.unlink()
+            remove_file(item)
     if not children:
         folder.rmdir()
 
     mokuro_path(folder).unlink(missing_ok=True)
     html_path(folder).unlink(missing_ok=True)
     for cache in CACHE_DIRS:
-        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+        remove_tree(folder.parent / cache / folder.name, ignore_errors=True)
     pages.remove(folder)
 
     _remove_if_empty(folder.parent, manga_dir)
@@ -254,7 +289,7 @@ def drop_pages(folder: Path) -> None:
     .mokuro holds the text, and Read makes the .html from it. Also any mokuro 0.2.2 left half-done."""
     pages.remove(folder)
     for cache in CACHE_DIRS:
-        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+        remove_tree(folder.parent / cache / folder.name, ignore_errors=True)
         root = folder.parent / cache
         if root.is_dir() and not any(root.iterdir()):
             root.rmdir()
@@ -265,7 +300,7 @@ def remove_ocr(folder: Path, manga_dir: Path) -> None:
     mokuro_path(folder).unlink(missing_ok=True)
     html_path(folder).unlink(missing_ok=True)
     for cache in CACHE_DIRS:
-        shutil.rmtree(folder.parent / cache / folder.name, ignore_errors=True)
+        remove_tree(folder.parent / cache / folder.name, ignore_errors=True)
     pages.remove(folder)
     _remove_if_empty(folder.parent, manga_dir)
 
@@ -315,9 +350,9 @@ def _move(source: Path, target: Path) -> None:
         step.rename(target)
         return
     if target.is_dir():
-        shutil.rmtree(target)  # a page cache left by a volume that's gone
+        remove_tree(target)  # a page cache left by a volume that's gone
     elif target.exists():
-        target.unlink()
+        remove_file(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(source), str(target))
 

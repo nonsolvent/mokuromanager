@@ -9,9 +9,12 @@
   const chosen = [...volumes];
   const title = chosen[0]?.title ?? null;
   const PREFIX_KEY = "number-prefix";
+  const SUFFIX_KEY = "number-suffix";
   let pattern = $state<"titled" | "plain" | "custom">(title ? "titled" : "plain");
   // What goes before the number, exactly as typed ("Vol. " gives "Vol. 1"). The last one is kept.
   let prefix = $state(localStorage.getItem(PREFIX_KEY) ?? "");
+  // And after it, as Japanese titles do (3巻, 第3巻).
+  let suffix = $state(localStorage.getItem(SUFFIX_KEY) ?? "");
   let prefixField = $state<HTMLInputElement>();
   let start = $state(1);
   let error = $state("");
@@ -20,14 +23,17 @@
   const names = $derived(
     chosen.map((_, i) => {
       const n = (Number.isFinite(start) ? Math.max(0, Math.floor(start)) : 1) + i;
-      if (pattern === "custom") return `${prefix}${n}`.trim();
+      if (pattern === "custom") return `${prefix}${n}${suffix}`.trim();
       return pattern === "titled" && title ? `${title} - Volume ${n}` : `Volume ${n}`;
     }),
   );
   const changed = $derived(names.some((name, i) => name !== chosen[i].name));
 
   async function rename() {
-    if (pattern === "custom") localStorage.setItem(PREFIX_KEY, prefix);
+    if (pattern === "custom") {
+      localStorage.setItem(PREFIX_KEY, prefix);
+      localStorage.setItem(SUFFIX_KEY, suffix);
+    }
     working = true;
     error = "";
     try {
@@ -51,8 +57,10 @@
       <label class="check small"><input type="radio" name="pattern" value="plain" bind:group={pattern} />Volume N</label>
       <label class="check small">
         <input type="radio" name="pattern" value="custom" bind:group={pattern} onchange={() => prefixField?.focus()} />
-        <input class="prefix" type="text" placeholder="Your text before N" aria-label="Text before the number"
+        <input class="affix" type="text" placeholder="Before" aria-label="Text before the number"
           bind:this={prefixField} bind:value={prefix} onfocus={() => (pattern = "custom")} />N
+        <input class="affix" type="text" placeholder="After" aria-label="Text after the number"
+          bind:value={suffix} onfocus={() => (pattern = "custom")} />
       </label>
     </div>
     <label class="start small">
@@ -79,8 +87,8 @@
   .check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .check input { margin: 0; accent-color: var(--accent); }
   .off { opacity: 0.55; cursor: default; }
-  .prefix {
-    width: 150px; font: inherit; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px;
+  .affix {
+    width: 96px; font: inherit; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px;
     background: var(--surface); color: var(--ink);
   }
   .start { display: inline-flex; align-items: center; gap: 8px; }

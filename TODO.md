@@ -18,4 +18,4 @@
 - [ ] **AMD GPU support.** In principle for Best, maybe for Fast. Today local OCR uses only the CPU or an NVIDIA GPU.
   - Best: PyTorch has ROCm builds for Linux (a third `local` variant beside CPU and CUDA). Check which Radeon cards and ROCm versions work, and whether the fork's CUDA-only paths fall back cleanly. For Windows, check whether AMD's ROCm builds of PyTorch are ready by then.
   - Fast: ONNX Runtime has an AMD (MIGraphX) build for Linux and DirectML for Windows (`onnxruntime-directml`, any DirectX 12 GPU). bokuno would need to pick that provider.
-  - Testable here: the owner's Ryzen 5675U has an integrated Radeon (Barcelo, Vega, gfx90c). ROCm doesn't officially support it (people use `HSA_OVERRIDE_GFX_VERSION=9.0.0`), and it shares the 7 GB of memory, so check it is faster than the CPU at all. A dedicated Radeon is untested.
+  - Test on a dedicated Radeon (the owner has one).

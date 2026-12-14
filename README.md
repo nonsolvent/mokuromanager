@@ -37,7 +37,7 @@ Pick one in Setup. Both can be installed; each volume remembers which one made i
 | | Best | Fast |
 |---|---|---|
 | What | [Mokuro fork](https://github.com/nonsolvent/mokuro) with manga-ocr-base-CPT-flex, a retrained manga-ocr | [bokuno](https://github.com/nonsolvent/bokuno) with PP-OCRv6_manga on ONNX Runtime |
-| Speed on a CPU (Ryzen 5 5675U, capped) | 2.5 s a page | 0.35 s a page |
+| Speed on a CPU (Ryzen 5 5675U capped at 2.3 GHz: boost off, low-power profile) | 2.5 s a page | 0.35 s a page |
 | Size | about 2 GB | about 350 MB |
 | Character errors ([JMangaBench_Read](https://github.com/muscgab/JMangaBench_Read), lower is better) | 1.53% | 1.65% |
 

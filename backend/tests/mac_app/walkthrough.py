@@ -338,12 +338,14 @@ def _():
 def _():
     big = FILES / "Big Volume"
     if not big.exists():
-        # 3 GB, so the copy lasts long enough to be seen: one sample page, made big with bytes after its end.
-        page = sorted(sample["long"].glob("*.png"))[0].read_bytes() + os.urandom(3_000_000)
+        # 4 GB, so the copy lasts long enough to be seen: one sample page, made big with bytes after its end.
+        page = sorted(sample["long"].glob("*.png"))[0].read_bytes() + os.urandom(4_000_000)
         big.mkdir()
         for number in range(1, 1001):
             (big / f"{number:04}.png").write_bytes(page)
     pick(big, folder=True)
+    # Written just now, the pages are still in memory and copied in a moment: read them from the disk.
+    subprocess.run(["sudo", "-n", "purge"], check=False)
     app.click("Process files")
     until(lambda: "Copying" in app.text(), 30, "No progress was shown while copying")
     picture("Copying, with the bar")

@@ -35,9 +35,12 @@
   </ul>
   <footer>
     {#if progress}
-      <div class="progress" role="progressbar" aria-label="Import" aria-valuemin="0" aria-valuemax={progress.total} aria-valuenow={progress.done}>
+      <div class="progress">
         <span class="small muted">{progress.stage === "unpack" ? "Unpacking" : "Copying"} {mb(progress.done)} of {mb(progress.total)}</span>
-        <div class="bar"><i style:width="{(100 * progress.done) / progress.total}%"></i></div>
+        <!-- The text stays outside the progressbar role: its contents are hidden from screen readers. -->
+        <div class="bar" role="progressbar" aria-label="Import" aria-valuemin="0" aria-valuemax={progress.total} aria-valuenow={progress.done}>
+          <i style:width="{(100 * progress.done) / progress.total}%"></i>
+        </div>
       </div>
     {/if}
     <button class="btn" disabled={app.importing} onclick={() => app.clearTray()}>Clear</button>

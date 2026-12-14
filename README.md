@@ -47,7 +47,9 @@ Both write the same files: a `.mokuro` beside the volume, for Mokuro Reader and 
 
 OCR runs on your own CPU or NVIDIA GPU (Linux and Windows), offline after setup, or on a free Google Colab machine when you don't have the hardware: a T4 GPU, or for Fast also a CPU machine. The Colab machine stays on until you close the app, so the next volumes start right away. Setup is also where you pick the library folder.
 
-![Setup: model, processing and library folder](photos/3.png)
+| Setup with Best | Setup with Fast |
+|:---:|:---:|
+| <img src="photos/3.png" alt="Setup with the Best model" width="400"> | <img src="photos/setup-fast.png" alt="Setup with the Fast model: pages at once and the Colab machine" width="400"> |
 
 ## Requirements for the AppImage
 

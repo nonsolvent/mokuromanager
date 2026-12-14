@@ -143,6 +143,8 @@ class AppState {
   jobs = $state<Job[]>([]);
   tray = $state<string[]>([]);
   importing = $state(false);
+  /** Bytes unpacked ("unpack") or placed in the library ("copy") by the running import. */
+  importProgress = $state<{ id: string; stage: "unpack" | "copy"; done: number; total: number } | null>(null);
   pendingImport = $state<{ importId: string; conflicts: Conflict[] } | null>(null);
   dragging = $state(false);
   notices = $state<Notice[]>([]);
@@ -188,6 +190,9 @@ class AppState {
     on("colab.alive", () => (this.colabAliveAt = Date.now()));
     on("colab.problem", ({ text }) => this.notify("error", text));
     on("models.progress", (progress) => (this.modelProgress = progress));
+    on("import.progress", ({ id, stage, done, total }) => {
+      if (this.importProgress?.id === id) this.importProgress = { id, stage, done, total };
+    });
     on("export.progress", ({ id, done, total }) => {
       const entry = this.exports.find((e) => e.id === id);
       if (entry && entry.state === "running") Object.assign(entry, { done, total });
@@ -463,8 +468,10 @@ class AppState {
 
   async processTray() {
     this.importing = true;
+    const importId = crypto.randomUUID();
+    this.importProgress = { id: importId, stage: "unpack", done: 0, total: 0 };
     try {
-      const result = await call("import.prepare", { paths: $state.snapshot(this.tray) });
+      const result = await call("import.prepare", { paths: $state.snapshot(this.tray), importId });
       result.errors.forEach((e: string) => this.notify("error", e));
       if (result.conflicts.length) this.pendingImport = result;
       else await this.applyImport(result.importId);
@@ -472,6 +479,7 @@ class AppState {
       this.notify("error", `Import failed: ${(e as Error).message}`);
     } finally {
       this.importing = false;
+      if (!this.pendingImport) this.importProgress = null;
     }
   }
 
@@ -481,18 +489,21 @@ class AppState {
     this.pendingImport = null;
     if (!prepared) return;
     this.importing = true;
+    this.importProgress = { id: prepared.importId, stage: "copy", done: 0, total: 0 };
     try {
       await this.applyImport(prepared.importId, keepExisting);
     } catch (e) {
       this.notify("error", `Import failed: ${(e as Error).message}`);
     } finally {
       this.importing = false;
+      this.importProgress = null;
     }
   }
 
   async cancelImport() {
     const prepared = this.pendingImport;
     this.pendingImport = null;
+    this.importProgress = null;
     if (prepared) await call("import.discard", { importId: prepared.importId }).catch(() => {});
   }
 

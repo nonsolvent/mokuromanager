@@ -48,6 +48,12 @@ export function mockTransport(): Transport {
     }
     return { cancelled: false };
   };
+  const fakeImport = async (id: string, stage: string, total: number) => {
+    for (let step = 0; step <= 20; step++) {
+      event("import.progress", { id, stage, done: (total * step) / 20, total });
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
   (window as any).__mockCalls = calls;
   const scenario = new URLSearchParams(location.search).get("scenario");
   let signedIn = scenario === "colab" || scenario?.startsWith("installed");
@@ -88,9 +94,13 @@ export function mockTransport(): Transport {
     "colab.connect": () => ({ needsCode: true, email: null }),
     "colab.submitCode": () => { signedIn = true; return { email: "you@example.com" }; },
     "colab.disconnect": () => { signedIn = false; },
-    "import.prepare": () => ({ importId: "x", errors: [], conflicts: scenario === "conflict" ? [{ path: "/m", name: "よつばと!", files: 412, ocrFiles: 4 }] : [] }),
-    "import.apply": ({ keepExisting }) => {
+    "import.prepare": async ({ paths, importId }) => {
+      if (paths.some((p: string) => /\.(zip|rar)$/i.test(p))) await fakeImport(importId, "unpack", 310e6);
+      return { importId, errors: [], conflicts: scenario === "conflict" ? [{ path: "/m", name: "よつばと!", files: 412, ocrFiles: 4 }] : [] };
+    },
+    "import.apply": async ({ importId, keepExisting }) => {
       calls.push(`import.apply keepExisting=${!!keepExisting}`);
+      await fakeImport(importId, "copy", 1.4e9);
       return { errors: [], volumes: [] };
     },
     "import.discard": () => null,

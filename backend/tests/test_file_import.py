@@ -183,7 +183,7 @@ def test_loose_finished_output_is_refused(tmp_path):
 
 
 def test_finished_output_in_a_rar_is_skipped(tmp_path, monkeypatch):
-    def fake_extract(rar_list, temp_dir, errors):
+    def fake_extract(rar_list, temp_dir, errors, progress=None):
         write(temp_dir / "R/V/1.png")
         write(temp_dir / "R/V.mokuro", "{}")
 
@@ -442,3 +442,30 @@ def test_read_only_sources_give_writable_library_files_that_can_be_replaced(tmp_
     assert not (tmp_path / "manga/Disc Volume/sub").exists()
     library.exclude_volume(tmp_path / "manga/Disc Volume", tmp_path / "manga")
     assert not (tmp_path / "manga/Disc Volume").exists()
+
+
+def test_import_reports_bytes_unpacked_and_copied(tmp_path):
+    write(tmp_path / "in/Folder Vol/1.png", "a" * 1000)
+    write(tmp_path / "in/Folder Vol/2.png", "b" * 500)
+    make_zip(tmp_path / "in/Zipped.zip", {"Zipped/1.png": "c" * 300, "Zipped/2.png": "d" * 200})
+    seen = []
+    report = lambda stage, done, total: seen.append((stage, done, total))  # noqa: E731
+    prepared = file_import.prepare_import([tmp_path / "in/Folder Vol", tmp_path / "in/Zipped.zip"], tmp_path, report=report)
+    prepared.apply(report=report)
+
+    unpack = [s for s in seen if s[0] == "unpack"]
+    copy = [s for s in seen if s[0] == "copy"]
+    assert unpack[0][1] == 0 and unpack[-1][1:] == (500, 500)
+    assert copy[0][1] == 0 and copy[-1][1:] == (2000, 2000)  # the folder's pages and the unpacked ones
+    assert [d for _, d, _ in copy] == sorted(d for _, d, _ in copy)
+    assert (tmp_path / "manga/Folder Vol/2.png").exists() and (tmp_path / "manga/Zipped/Zipped/2.png").exists()
+
+
+def test_keep_existing_leaves_kept_folders_out_of_the_total(tmp_path):
+    write(tmp_path / "in/Vol/1.png", "a" * 1000)
+    write(tmp_path / "in/New/1.png", "b" * 100)
+    do_import([tmp_path / "in/Vol"], tmp_path)
+    seen = []
+    prepared = file_import.prepare_import([tmp_path / "in/Vol", tmp_path / "in/New"], tmp_path)
+    prepared.apply(keep_existing=True, report=lambda *s: seen.append(s))
+    assert seen[-1] == ("copy", 100, 100)

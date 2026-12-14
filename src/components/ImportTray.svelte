@@ -12,6 +12,8 @@
     return /\.[a-z0-9]{2,5}$/.test(lower) ? "file" : "folder";
   };
   const looseCount = $derived(app.tray.filter((p) => iconFor(p) === "file").length);
+  const mb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+  const progress = $derived(app.importing && app.importProgress?.total ? app.importProgress : null);
 </script>
 
 <section class="tray" aria-label="Files to import">
@@ -32,6 +34,12 @@
     {/each}
   </ul>
   <footer>
+    {#if progress}
+      <div class="progress" role="progressbar" aria-label="Import" aria-valuemin="0" aria-valuemax={progress.total} aria-valuenow={progress.done}>
+        <span class="small muted">{progress.stage === "unpack" ? "Unpacking" : "Copying"} {mb(progress.done)} of {mb(progress.total)}</span>
+        <div class="bar"><i style:width="{(100 * progress.done) / progress.total}%"></i></div>
+      </div>
+    {/if}
     <button class="btn" disabled={app.importing} onclick={() => app.clearTray()}>Clear</button>
     <button class="btn primary" disabled={app.importing} onclick={() => app.processTray()}>
       {app.importing ? "Processing…" : "Process files"}
@@ -48,5 +56,6 @@
   li:hover { background: var(--surface-2); }
   li .truncate { flex: 1; min-width: 0; }
   .kind { display: inline-grid; flex: none; }
-  footer { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 22px 14px; }
+  footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 10px 22px 14px; }
+  .progress { flex: 1; min-width: 0; display: grid; gap: 5px; margin-right: 12px; }
 </style>

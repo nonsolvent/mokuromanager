@@ -197,10 +197,25 @@ class Manager:
         except Exception as e:
             self.channel.event("thumb.failed", cover=cover, error=str(e))
 
-    def import_prepare(self, paths: list[str]) -> dict:
+    def _import_progress(self, import_id: str):
+        """"import.progress" events (bytes, at most ~10 a second) for the import panel's bar."""
+        last = [0.0]
+
+        def report(stage: str, done: int, total: int) -> None:
+            now = time.monotonic()
+            if import_id and (now - last[0] >= 0.1 or done == total):
+                last[0] = now
+                self.channel.event("import.progress", id=import_id, stage=stage, done=done, total=total)
+
+        return report
+
+    def import_prepare(self, paths: list[str], importId: str = "") -> dict:
+        """importId: chosen by the UI, so that progress events reach it before this returns."""
         with self.import_lock:
-            prepared = file_import.prepare_import([Path(p) for p in paths], self.layout.temp_root, self.manga_dir)
-        import_id = uuid.uuid4().hex
+            prepared = file_import.prepare_import(
+                [Path(p) for p in paths], self.layout.temp_root, self.manga_dir, self._import_progress(importId)
+            )
+        import_id = importId or uuid.uuid4().hex
         self.pending_imports[import_id] = prepared
         return {"importId": import_id, "conflicts": prepared.conflicts(), "errors": prepared.errors}
 
@@ -217,7 +232,7 @@ class Manager:
             reported = len(prepared.errors)  # by import_prepare
             before = {v["path"] for v in library.scan(self.manga_dir)}
             replaced = [] if keepExisting else [Path(c["path"]) for c in prepared.conflicts()]
-            errors = prepared.apply(keepExisting)[reported:]
+            errors = prepared.apply(keepExisting, self._import_progress(importId))[reported:]
             # What this import brought: new volumes, and those in folders it replaced (for Generate automatically).
             volumes = [
                 v["path"] for v in library.scan(self.manga_dir)

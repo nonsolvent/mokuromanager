@@ -34,6 +34,41 @@ IMPORTS_SUBDIR = "imports"
 FINISHED_EXTS = {".mokuro", ".html"}
 
 
+class Progress:
+    """Bytes unpacked or placed so far, for the import's progress bar. report(stage, done, total)."""
+
+    def __init__(self, report=None):
+        self.report = report
+        self.stage = ""
+        self.done = 0
+        self.total = 0
+
+    def start(self, stage: str, total: int) -> None:
+        self.stage, self.done, self.total = stage, 0, total
+        self._send()
+
+    def add(self, size: int) -> None:
+        self.done += size
+        self._send()
+
+    def placed(self, path: Path) -> None:
+        try:
+            self.add(path.stat().st_size)
+        except OSError:
+            pass
+
+    def _send(self) -> None:
+        if self.report and self.total:
+            self.report(self.stage, min(self.done, self.total), self.total)
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def sort_file_type(list_of_files, dir_list=None, rar_list=None, zip_list=None, single_volume_dir_list=None, depth=0):
     if dir_list is None:
         dir_list = []
@@ -68,13 +103,16 @@ def skip_message(skipped: list[str]) -> str:
     return f"Skipped {names}. Finished volumes can only be imported as a ZIP that holds the images and the .mokuro file"
 
 
-def extract_zip(zip_list, temp_dir, errors):
+def extract_zip(zip_list, temp_dir, errors, progress=None):
+    progress = progress or Progress()
     for file in zip_list:
         extract_path = temp_dir / file.stem
         try:
             with zipfile.ZipFile(file, "r") as zip_ref:
                 extract_path.mkdir(exist_ok=True)
-                zip_ref.extractall(extract_path)
+                for member in zip_ref.infolist():
+                    zip_ref.extract(member, extract_path)
+                    progress.add(member.file_size)
         except Exception as e:
             errors.append(f"Could not extract {file.name}: {e}")
 
@@ -93,7 +131,8 @@ def unpack_with_macos(file, rar, extract_path):
         )
 
 
-def extract_rar(rar_list, temp_dir, errors):
+def extract_rar(rar_list, temp_dir, errors, progress=None):
+    progress = progress or Progress()
     if not rar_list:
         return
     import rarfile
@@ -125,9 +164,15 @@ def extract_rar(rar_list, temp_dir, errors):
             errors.append(f"Could not extract {file.name}: RAR files need unrar, unar or 7zip installed on this computer")
         except Exception as e:
             errors.append(f"Could not extract {file.name}: {e}")
+        progress.add(_size(file))  # a whole archive at a time: the RAR tools report nothing on the way
 
 
-def group_noparent_files(filelist, manga_dir, errors, skipped):
+def _loose(filelist):
+    return [f for f in filelist if not (f.is_dir() or f.suffix.lower() in (".rar", ".zip")) and not is_finished_output(f)]
+
+
+def group_noparent_files(filelist, manga_dir, errors, skipped, progress=None):
+    progress = progress or Progress()
     filelist = [f for f in filelist if not (f.is_dir() or f.suffix.lower() in (".rar", ".zip"))]
     skipped += [f.name for f in filelist if is_finished_output(f)]
     filelist = [f for f in filelist if not is_finished_output(f)]
@@ -145,6 +190,7 @@ def group_noparent_files(filelist, manga_dir, errors, skipped):
         try:
             shutil.copy2(file, dest_path / file.name)
             writable(dest_path / file.name)
+            progress.placed(dest_path / file.name)
         except Exception as e:
             errors.append(f"Could not copy {file.name}: {e}")
     return dest_path
@@ -215,7 +261,8 @@ def place_finished_output(folders, manga_dir, errors):
                 errors.append(f"Could not add {file.name}: {e}")
 
 
-def place_bundled(bundled, manga_dir, errors, keep=()):
+def place_bundled(bundled, manga_dir, errors, keep=(), progress=None):
+    progress = progress or Progress()
     """Each volume of an exported ZIP at its own library path, with its .mokuro (and .html, if any) beside it."""
     for my_dir, rel in bundled:
         dest = manga_dir / rel
@@ -229,6 +276,7 @@ def place_bundled(bundled, manga_dir, errors, keep=()):
                 if file.is_file():
                     shutil.move(file, dest / file.name)
                     writable(dest / file.name)
+                    progress.placed(dest / file.name)
             for ext in sorted(FINISHED_EXTS):
                 output = my_dir.parent / f"{my_dir.name}{ext}"
                 if output.is_file():
@@ -237,8 +285,9 @@ def place_bundled(bundled, manga_dir, errors, keep=()):
             errors.append(f"Could not add {rel}: {e}")
 
 
-def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped, keep=()):
+def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga_dir, errors, skipped, keep=(), progress=None):
     """keep: library folders that stay as they are ("Keep existing"); what would go there is left out."""
+    progress = progress or Progress()
     extracted = []
     made = []
     for my_dir, is_shallow, is_temp in _all_dirs(dir_list, dir_list_temp, single_volume, single_volume_temp):
@@ -278,6 +327,7 @@ def move_files(dir_list, dir_list_temp, single_volume, single_volume_temp, manga
                     else:
                         shutil.copy2(file, dest_path / file.name)
                         writable(dest_path / file.name)
+                    progress.placed(dest_path / file.name)
                 except Exception as e:
                     errors.append(f"Could not add {file.name}: {e}")
     place_finished_output(extracted, manga_dir, errors)
@@ -329,11 +379,22 @@ class PreparedImport:
                 }
         return list(found.values())
 
-    def apply(self, keep_existing: bool = False) -> list[str]:
-        """keep_existing: leave the folders in conflicts() as they are and import only the rest."""
+    def _bytes_to_place(self, keep) -> int:
+        total = sum(_size(f) for f in _loose(self.dropped))
+        for my_dir, dest, is_temp in self._destinations():
+            if dest in keep or (not is_temp and _would_destroy_source(my_dir, dest)):
+                continue
+            total += sum(_size(f) for f in my_dir.iterdir() if f.is_file() and not is_finished_output(f))
+        return total
+
+    def apply(self, keep_existing: bool = False, report=None) -> list[str]:
+        """keep_existing: leave the folders in conflicts() as they are and import only the rest.
+        report(stage, done, total): bytes placed in the library so far."""
         keep = {Path(c["path"]) for c in self.conflicts()} if keep_existing else set()
+        progress = Progress(report)
         try:
-            group_noparent_files(self.dropped, self.manga_dir, self.errors, self.skipped)
+            progress.start("copy", self._bytes_to_place(keep))
+            group_noparent_files(self.dropped, self.manga_dir, self.errors, self.skipped, progress)
             move_files(
                 self.dir_list,
                 self.dir_list_temp,
@@ -343,8 +404,9 @@ class PreparedImport:
                 self.errors,
                 self.skipped,
                 keep,
+                progress,
             )
-            place_bundled(self.bundled, self.manga_dir, self.errors, keep)
+            place_bundled(self.bundled, self.manga_dir, self.errors, keep, progress)
             if self.skipped:
                 self.errors.append(skip_message(self.skipped))
         finally:
@@ -363,7 +425,19 @@ def clean_stale_imports(root: Path) -> None:
     remove_tree(imports_root(root), ignore_errors=True)
 
 
-def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None = None) -> PreparedImport:
+def _unpacked_size(zip_list, rar_list) -> int:
+    total = sum(_size(f) for f in rar_list)
+    for file in zip_list:
+        try:
+            with zipfile.ZipFile(file) as zf:
+                total += sum(i.file_size for i in zf.infolist())
+        except Exception:
+            pass  # extract_zip reports it
+    return total
+
+
+def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None = None, report=None) -> PreparedImport:
+    """report(stage, done, total): bytes unpacked from the archives so far."""
     manga_dir = manga_dir or root / "manga"
     manga_dir.mkdir(exist_ok=True)
     temp_dir = imports_root(root) / uuid.uuid4().hex
@@ -380,11 +454,13 @@ def prepare_import(dropped_files: list[Path], root: Path, manga_dir: Path | None
 
     try:
         dir_list, rar_list, zip_list, single_volume = sort_file_type(existing)
-        extract_rar(rar_list, temp_dir, errors)
+        progress = Progress(report)
+        progress.start("unpack", _unpacked_size(zip_list, rar_list))
+        extract_rar(rar_list, temp_dir, errors, progress)
         for file in [p for p in temp_dir.rglob("*") if p.is_file() and is_finished_output(p)]:
             skipped.append(file.name)
             remove_file(file)
-        extract_zip(zip_list, temp_dir, errors)
+        extract_zip(zip_list, temp_dir, errors, progress)
         extracted = list(temp_dir.iterdir())
         bundles = [d for d in extracted if (d / EXPORT_MARKER).is_file()]
         bundled = [volume for bundle in bundles for volume in read_bundle(bundle, errors)]

@@ -536,3 +536,21 @@ def test_swapping_names_keeps_each_volumes_saved_pages(tmp_path):
     assert (pages.folder(manga / "S/Volume 2", "fast") / "1.json").read_text() == "Volume 1"
     assert (pages.folder(manga / "S/Volume 1", "fast") / "1.json").read_text() == "Volume 2"
     assert stored_volumes(tmp_path) == {"fast/S/Volume 1", "fast/S/Volume 2"}
+
+
+def test_a_scan_finds_saved_pages_of_any_model_and_picks_the_natural_first_cover(tmp_path, page_store):
+    manga = tmp_path / "manga"
+    for name in ("S/A", "S/B", "Single", "Other"):
+        for page in ("10.png", "9.png", "cover.JPG"):
+            (manga / name).mkdir(parents=True, exist_ok=True)
+            (manga / name / page).write_bytes(b"x")
+    for volume, engine in (("S/A", "legacy"), ("Single", "fast")):
+        folder = page_store.folder(manga / volume, engine)
+        folder.mkdir(parents=True)
+        (folder / "1.json").write_text("{}")
+    page_store.folder(manga / "Other", "fast").mkdir(parents=True)  # a folder without pages doesn't count
+
+    found = {v["path"]: v for v in library.scan(manga)}
+    assert {Path(p).relative_to(manga).as_posix() for p, v in found.items() if v["hasOcrPages"]} == {"S/A", "Single"}
+    assert all(v == library.describe_volume(Path(p), manga) for p, v in found.items())  # same as one at a time
+    assert {Path(v["cover"]).name for v in found.values()} == {"9.png"} and found[str(manga / "Single")]["pages"] == 3

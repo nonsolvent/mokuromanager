@@ -87,6 +87,32 @@ _listings: dict[str, _Listing] = {}
 _SETTLED_NS = 2_000_000_000
 
 
+def _extension(name: str) -> str:
+    """os.path.splitext(name)[1].lower(), without its cost on every page of a large library."""
+    dot = name.rfind(".")
+    return name[dot:].lower() if dot > 0 and name[:dot].strip(".") else ""
+
+
+_DIGITS = re.compile(r"(\d+)")
+
+
+def _natural(name: str) -> list:
+    parts = _DIGITS.split(name.casefold())
+    parts[1::2] = [int(part) for part in parts[1::2]]
+    return parts
+
+
+def _first_page(images: list[str]) -> str | None:
+    """natsorted(images, alg=ns.IGNORECASE)[0], which took most of a first scan by ranking every page.
+    A plain natural key finds the first ones; natsort only settles ties among them (0.png and 00.png)."""
+    if not images:
+        return None
+    keys = [_natural(name) for name in images]
+    lowest = min(keys)
+    tied = [name for name, key in zip(images, keys) if key == lowest]
+    return tied[0] if len(tied) == 1 else natsorted(tied, alg=ns.IGNORECASE)[0]
+
+
 def _listing(folder: str) -> _Listing | None:
     try:
         mtime = os.stat(folder).st_mtime_ns
@@ -99,22 +125,25 @@ def _listing(folder: str) -> _Listing | None:
     dirs: set[str] = set()
     files: set[str] = set()
     images: list[str] = []
+    pages = 0
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
+                name = entry.name
                 try:
                     if entry.is_dir(follow_symlinks=False):  # as os.walk: symlinked folders aren't entered
-                        dirs.add(entry.name)
+                        dirs.add(name)
                     elif entry.is_file():
-                        files.add(entry.name)
-                        if os.path.splitext(entry.name)[1].lower() in COVER_EXTS:
-                            images.append(entry.name)
+                        files.add(name)
+                        extension = _extension(name)
+                        if extension in COVER_EXTS:
+                            images.append(name)
+                            pages += extension in PAGE_EXTS
                 except OSError:
                     continue
     except OSError:
         return None
-    cover = natsorted(images, alg=ns.IGNORECASE)[0] if images else None
-    pages = sum(os.path.splitext(name)[1].lower() in PAGE_EXTS for name in images)
+    cover = _first_page(images)
     listing = _Listing(mtime, dirs, files, cover, pages)
     if time.time_ns() - mtime > _SETTLED_NS:
         _listings[folder] = listing
@@ -123,7 +152,8 @@ def _listing(folder: str) -> _Listing | None:
     return listing
 
 
-def describe_volume(folder: Path, manga_dir: Path) -> dict | None:
+def describe_volume(folder: Path, manga_dir: Path, waiting: set[tuple[str, ...]] | None = None) -> dict | None:
+    """waiting: pages.waiting(manga_dir), when describing many volumes."""
     """A volume is any folder directly holding at least one image."""
     own = _listing(str(folder))
     if not own or not own.cover:
@@ -147,7 +177,9 @@ def describe_volume(folder: Path, manga_dir: Path) -> dict | None:
         "hasMokuro": f"{folder.name}.mokuro" in beside,
         "hasHtml": f"{folder.name}.html" in beside,
         # Saved OCR pages, also of a volume that was cancelled halfway (_ocr: the original app's).
-        "hasOcrPages": any(has_pages(cache) for cache in CACHE_DIRS) or pages.has_any(folder),
+        "hasOcrPages": any(has_pages(cache) for cache in CACHE_DIRS) or (
+            pages.has_any(folder) if waiting is None else (*os.path.relpath(folder, manga_dir).split(os.sep),) in waiting
+        ),
     }
 
 
@@ -156,6 +188,7 @@ def scan(manga_dir: Path, old_pages: list[Path] | None = None) -> list[dict]:
     if not manga_dir.is_dir():
         return []
     volumes = []
+    waiting = pages.waiting(manga_dir)
     todo = [str(manga_dir)]
     while todo:
         root = todo.pop()
@@ -167,7 +200,7 @@ def scan(manga_dir: Path, old_pages: list[Path] | None = None) -> list[dict]:
         if old_pages is not None:
             old_pages.extend(Path(root) / d for d in listing.dirs if d in pages.OLD_DIRS)
         if root != str(manga_dir) and listing.cover:
-            volume = describe_volume(Path(root), manga_dir)
+            volume = describe_volume(Path(root), manga_dir, waiting)
             if volume:
                 volumes.append(volume)
     return natsorted(volumes, key=lambda v: (v["title"] or v["name"], v["name"]), alg=ns.IGNORECASE)

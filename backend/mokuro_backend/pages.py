@@ -49,6 +49,21 @@ def has_any(volume: Path) -> bool:
     return any(_has_files(folder(volume, engine)) for engine in MODELS)
 
 
+def waiting(manga_dir: Path) -> set[tuple[str, ...]] | None:
+    """Every volume with saved pages, for any model, as its path inside the library (title, volume) or
+    (volume,): one walk of the store, which is nearly always empty, instead of a look per volume.
+    None if manga_dir isn't the library this store belongs to."""
+    if _root is None or manga_dir.resolve() != _library:
+        return None
+    found: set[tuple[str, ...]] = set()
+    for model in MODELS.values():
+        base = _root / model
+        for path, _, files in os.walk(base):
+            if files:
+                found.add(Path(path).relative_to(base).parts)
+    return found
+
+
 def _has_files(path: Path) -> bool:
     try:
         with os.scandir(path) as entries:

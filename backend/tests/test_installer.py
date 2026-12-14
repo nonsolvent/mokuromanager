@@ -276,3 +276,30 @@ def test_colab_jobs_check_colab_even_with_the_fast_model(setup):
 def test_mac_list_matches_the_others():
     cuda = pins("cuda")
     assert pins("torch-macos") == {k: cuda[k] for k in ("torch", "torchvision")}
+
+
+def test_the_cpp_runtime_goes_beside_every_compiled_module(tmp_path):
+    """Windows: Python loads an extension's DLLs from its own folder, not from Scripts. pyclipper (Fast) failed
+    on a fresh Windows when the runtime was only beside torch and ONNX Runtime."""
+    from mokuro_backend.installer import copy_runtime
+    env = tmp_path / "env"
+    site = env / "Lib" / "site-packages"
+    (env / "Scripts").mkdir(parents=True)
+    (env / "Scripts" / "msvcp140.dll").write_bytes(b"runtime")
+    (env / "Scripts" / "msvcp140_1.dll").write_bytes(b"runtime 1")
+    for module in ("pyclipper/_pyclipper.cp311-win_amd64.pyd", "onnxruntime/capi/onnxruntime_pybind11_state.pyd",
+                   "numpy/core/_multiarray_umath.cp311-win_amd64.pyd", "torch/_C.cp311-win_amd64.pyd"):
+        (site / module).parent.mkdir(parents=True, exist_ok=True)
+        (site / module).write_bytes(b"")
+    (site / "torch" / "lib").mkdir()
+    (site / "plain").mkdir()
+    copy_runtime(env)
+    for folder in ("pyclipper", "onnxruntime/capi", "numpy/core", "torch", "torch/lib"):
+        assert (site / folder / "msvcp140.dll").read_bytes() == b"runtime", folder
+        assert (site / folder / "msvcp140_1.dll").exists(), folder
+    assert not (site / "plain" / "msvcp140.dll").exists()
+
+
+def test_the_fast_check_imports_pyclipper_before_onnxruntime():
+    from mokuro_backend.installer import CHECK_FAST
+    assert CHECK_FAST.index("pyclipper") < CHECK_FAST.index("onnxruntime")

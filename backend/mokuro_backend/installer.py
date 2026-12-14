@@ -30,7 +30,26 @@ MIN_NVIDIA_DRIVER_FAST = 580  # the Fast model's ONNX Runtime uses CUDA 13
 
 CHECK_LEGACY = "import torch, torchvision, cv2, jaconv, manga_ocr_cpt.model, mokuro.manga_page_ocr"
 # The Fast model's check also downloads its model files (23 MB), so an installed Fast env has them.
-CHECK_FAST = "import cv2, onnxruntime, pyclipper, bokuno.page; from bokuno import models; paths = models.model_paths()"
+# In the worker's order: bokuno.page loads pyclipper before ONNX Runtime. The other way round, ONNX Runtime
+# loaded msvcp140 from its own folder first and pyclipper reused it, so the check passed on a fresh Windows
+# and the worker then failed there ("DLL load failed while importing _pyclipper").
+CHECK_FAST = "import bokuno.page, pyclipper, cv2, onnxruntime; from bokuno import models; paths = models.model_paths()"
+
+def copy_runtime(env: Path) -> None:
+    """Puts Microsoft's C++ runtime (from windows-runtime.txt, installed into Scripts) beside every compiled
+    module of the env: Python loads an extension's DLLs from the extension's own folder and from Windows', not
+    from Scripts or PATH. torch keeps its DLLs in torch/lib. pyclipper (Fast) failed on a fresh Windows without it."""
+    runtime = list((env / "Scripts").glob("msvcp140*.dll"))
+    if not runtime:
+        return
+    site = env / "Lib" / "site-packages"
+    folders = {pyd.parent for pyd in site.rglob("*.pyd")}
+    folders |= {folder for folder in (site / "torch" / "lib", site / "onnxruntime" / "capi") if folder.is_dir()}
+    for folder in folders:
+        for dll in runtime:
+            if not (folder / dll.name).exists():
+                shutil.copy2(dll, folder)
+
 
 # Per variant: environment folder, Python, [(requirements, extra uv arguments)], check, GB free needed.
 VARIANTS = {
@@ -56,7 +75,7 @@ if WINDOWS:
         *VARIANTS["cuda"][:2], [("cuda-torch-windows", ["--index-url", PYTORCH_CUDA]), *extras], *VARIANTS["cuda"][3:]
     )
     VARIANTS["colab"] = (*VARIANTS["colab"][:2], [("colab-cli-windows", [])], *VARIANTS["colab"][3:])
-    # ONNX Runtime needs msvcp140 too (copied beside it in _build, as for torch). Untested on Windows.
+    # The Fast packages need msvcp140 too (pyclipper, ONNX Runtime; copy_runtime). Tested in the Windows 10 VM.
     for name in ("fast-cpu", "fast-cuda"):
         env, python, steps, check, gb = VARIANTS[name]
         VARIANTS[name] = (env, python, [*steps, ("windows-runtime", [])], check, gb)
@@ -342,11 +361,7 @@ class Installer:
                     "Could not install the packages",
                 )
             if WINDOWS:
-                # torch and ONNX Runtime look for the runtime beside themselves, not beside python.exe.
-                for folder in ("Lib/site-packages/torch/lib", "Lib/site-packages/onnxruntime/capi"):
-                    if (staging / folder).is_dir():
-                        for dll in (staging / "Scripts").glob("msvcp140*.dll"):
-                            shutil.copy2(dll, staging / folder)
+                copy_runtime(staging)
             self._say(self.working, "Checking that it works")
             self._run([env_python(staging), "-c", check], "The installed packages don't work on this computer")
             (staging / ".installed").write_text(fingerprint(variant))

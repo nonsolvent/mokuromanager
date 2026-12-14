@@ -479,6 +479,8 @@ def _():
 
 @step("Local OCR", "Set up local processing", "Progress while it downloads, then 'Enabled'.")
 def _():
+    if showing("Pick files"):  # the shelf is in view: Setup is closed (the earlier steps leave it open, unless they did not run)
+        app.click("Setup")
     app.click("Enable", near="Local processing")
     time.sleep(12)
     picture("Installing the packages")

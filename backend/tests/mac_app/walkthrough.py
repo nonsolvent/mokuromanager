@@ -523,13 +523,15 @@ def _():
     close_browsers()
 
 
-@step("Local OCR", "Dismiss a finished job and fold the Activity list", "巻 1 leaves the list, then the list is folded.")
+@step("Local OCR", "Dismiss a finished job and fold the Activity list", "The list is folded and opened again, then 巻 1 leaves it.")
 def _():
-    app.click("Dismiss 巻 1")
-    picture("Dismissed")
+    # Folding first: 巻 1 is the only job left (the cancelled one left the list), so dismissing it hides the list.
     app.click("Activity")
     picture("Folded")
     app.click("Activity")
+    app.click("Dismiss 巻 1")
+    picture("Dismissed")
+    app.wait_gone("Dismiss 巻 1")
 
 
 @step("Local OCR", "Quit during OCR, then continue", "After reopening, Long Volume continues where it stopped and becomes Ready.")

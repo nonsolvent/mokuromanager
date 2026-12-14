@@ -200,6 +200,9 @@ def use_bigger_screen() -> tuple[float, float]:
 def _mouse(kind, x: float, y: float) -> None:
     event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), Quartz.kCGMouseButtonLeft)
     Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
+    # No keys held. A mouse event takes the current modifier state, and after key("q", "command")
+    # Command stayed set, so the next click was a Cmd+click (adds to the selection, opens no menu).
+    Quartz.CGEventSetFlags(event, 0)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
 

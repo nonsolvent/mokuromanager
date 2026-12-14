@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from PIL import Image
 
 import driver
 import samples
+from samples import LONG_PAGES
 from driver import App, NotFound, drag_to, drop, key, pids, write
 
 BUNDLE, OUT = Path(sys.argv[1]), Path(sys.argv[2])
@@ -324,7 +326,7 @@ def _():
     pick(sample["long"], folder=True)
     picture("The list before processing")
     process_files()
-    for name, pages in (("Zipped Volume", 3), ("Rar Volume", 2), ("Long Volume", 14)):
+    for name, pages in (("Zipped Volume", 3), ("Rar Volume", 2), ("Long Volume", LONG_PAGES)):
         check(len(list((MANGA / name).glob("*.png"))) == pages, f"{name} doesn't have its {pages} pages")
         app.find(name)
 
@@ -497,7 +499,8 @@ def _():
     app.wait_for("Loading OCR models", 20)
     picture("Loading the models")
     menu("巻 1", "Generate mokuro")
-    app.wait_for("Page 2 of 14", 120)
+    # Any page: the fork reads several pages at once, so the count can skip numbers.
+    until(lambda: re.search(rf"Page [1-9]\d* of {LONG_PAGES}\b", app.text()), 120, "No page was read")
     picture("Reading pages")
     app.wait_for("Waiting", 5)
     app.wait_for("Local OCR runs on the CPU", 5)
@@ -531,7 +534,7 @@ def _():
 
 @step("Local OCR", "Quit during OCR, then continue", "After reopening, Long Volume continues where it stopped and becomes Ready.")
 def _():
-    cache = MANGA / "_ocr/Long Volume"
+    cache = MANGA / "_ocr_cpt/Long Volume"  # the fork's page cache
     before = len(list(cache.glob("*.json")))
     menu("Long Volume", "Generate mokuro")
     until(lambda: len(list(cache.glob("*.json"))) >= before + 2, 120, "OCR did not continue")
@@ -541,7 +544,7 @@ def _():
     launch()
     picture("After reopening")
     menu("Long Volume", "Generate mokuro")
-    app.wait_for("Finished 14 pages", 240)
+    app.wait_for(f"Finished {LONG_PAGES} pages", 480)
     check((MANGA / "Long Volume.mokuro").exists() and (MANGA / "Long Volume.html").exists(), "The results are missing")
 
 

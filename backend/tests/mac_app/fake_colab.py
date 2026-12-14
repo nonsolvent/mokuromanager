@@ -2,6 +2,7 @@
 
 The shebang is added when it is installed. Its folder is in the file `root` beside it.
 """
+import ast
 import json
 import re
 import sys
@@ -41,7 +42,9 @@ elif args[0] == "upload":
     (root / Path(args[4]).name).write_bytes(Path(args[3]).read_bytes())
 elif args[0] == "exec":
     code = sys.stdin.read()
-    parts = re.search(r"job, parts = .*?, (\[.*\])", code)
+    # colab.py's job line: "job, parts, worker, args = 'job-…', ['part-1.zip', …], 'colab_worker.py', […]"
+    line = re.search(r"^job, parts\b[^=]*= (.*)$", code, re.M)
+    parts = repr(ast.literal_eval(line.group(1))[1]) if line else None
     if not parts:
         for line in ("Downloading torch (fake)", "Installed 60 packages (fake)"):
             print(line, flush=True)
@@ -52,7 +55,7 @@ elif args[0] == "exec":
         emit("alive")
         time.sleep(4)
         emit("ready")
-        for part in eval(parts.group(1)):
+        for part in ast.literal_eval(parts):
             for number, name in enumerate(sorted(zipfile.ZipFile(root / part).namelist())):
                 time.sleep(4)
                 emit("page", page=Path(name).stem, text=json.dumps(pages[number % len(pages)], ensure_ascii=False))

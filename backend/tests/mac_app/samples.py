@@ -12,6 +12,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+# Long enough that the Local OCR steps find it still running: the fork reads several pages at once,
+# and 14 pages were done on GitHub's Mac before the walkthrough looked.
+LONG_PAGES = 40
+
 PAGES = sorted((Path(__file__).resolve().parents[1] / "ocr_sample/pages").glob("*.png"))
 EXPECTED = PAGES[0].parents[1] / "expected.json"
 COLORS = ["#2f6f8f", "#8f5a2f", "#4f7f3f", "#7a4b8f", "#9a3f4f", "#3f4f9a", "#80702a"]
@@ -87,5 +91,5 @@ def make_all(root: Path, downloads: Path) -> dict:
     return {
         "series": series, "zip": root / "Zipped Volume.zip", "rar": root / "Rar Volume.rar", "rar_kind": kind,
         "finished": root / "Finished.zip", "broken": root / "Broken.zip",
-        "loose": make_pages(root / "Loose Pages", "Loose", 3), "long": make_pages(root / "Long Volume", "Long", 14),
+        "loose": make_pages(root / "Loose Pages", "Loose", 3), "long": make_pages(root / "Long Volume", "Long", LONG_PAGES),
     }

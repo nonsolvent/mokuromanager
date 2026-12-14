@@ -1,0 +1,55 @@
+[
+ {
+  "file": "01-1.png",
+  "time": 1797231666.974794,
+  "step": 1,
+  "title": "Import a large folder",
+  "caption": "Click Pick folders",
+  "click": [
+   930.0,
+   104.0
+  ],
+  "drag_end": null,
+  "screen": [
+   1920.0,
+   1080.0
+  ]
+ },
+ {
+  "file": "01-2.png",
+  "time": 1797231678.4805062,
+  "step": 1,
+  "title": "Import a large folder",
+  "caption": "The Mac file window"
+ },
+ {
+  "file": "01-3.png",
+  "time": 1797231682.769825,
+  "step": 1,
+  "title": "Import a large folder",
+  "caption": "Click Process files",
+  "click": [
+   1061.5,
+   768.0
+  ],
+  "drag_end": null,
+  "screen": [
+   1920.0,
+   1080.0
+  ]
+ },
+ {
+  "file": "01-4.png",
+  "time": 1797231686.053472,
+  "step": 1,
+  "title": "Import a large folder",
+  "caption": "Copying, with the bar"
+ },
+ {
+  "file": "01-5.png",
+  "time": 1797231696.218388,
+  "step": 1,
+  "title": "Import a large folder",
+  "caption": "At the end of the step"
+ }
+]

@@ -15,7 +15,7 @@ Tauri 2 + Svelte 5 UI, Rust shell, Python 3.11 backend. Front end for mokuro (mo
   - `reader.py`: hands a volume to reader.mokuro.app.
   - `models.py`: model check and download, no torch. `protocol.py`: NDJSON channel.
 - `backend/tests/`: pytest.
-- Root `*.py` (`window.py`, `move_files.py`, ...): original Tk app. Reference for behaviour; not used by the new app.
+- The original Tk app (`window.py`, `move_files.py`, ...) is no longer in the repository: a local copy is in `~/projects/mokuromanager-legacy` (doesn't start: tkdnd fails to load), and git history has it. Reference for behaviour only.
 - `mokurovenv/`: reused 7 GB venv (CUDA torch, runs on CPU when no GPU). `create/`: old, unused.
 
 ## Commands
